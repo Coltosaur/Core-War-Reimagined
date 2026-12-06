@@ -48,6 +48,7 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
-    "dompurify": "^3.4.17"
+    "dompurify": "^3.4.17",
+    "ws": "^8.23.1"
   }
 }

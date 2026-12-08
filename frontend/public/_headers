@@ -11,10 +11,12 @@
 #  - CSP — the editor's runtime is loaded from cdn.jsdelivr.net by
 #    @monaco-editor/react's default loader, hence the jsdelivr allowances on
 #    script/style/font. Monaco also spawns blob: workers (worker-src).
-#    connect-src covers REST (https) + Socket.IO (wss) to the api host.
+#    connect-src covers REST (https) + Socket.IO (wss) to the api host,
+#    and api.anthropic.com for the AI generator (#201), which the browser
+#    calls directly with the player's own key.
 /*
   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self' https://api.corewar.coltcampbell.dev wss://api.corewar.coltcampbell.dev https://cdn.jsdelivr.net; img-src 'self' data:; font-src 'self' data: https://cdn.jsdelivr.net; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self' https://api.corewar.coltcampbell.dev wss://api.corewar.coltcampbell.dev https://cdn.jsdelivr.net https://api.anthropic.com; img-src 'self' data:; font-src 'self' data: https://cdn.jsdelivr.net; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin

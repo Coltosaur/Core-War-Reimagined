@@ -659,12 +659,15 @@ The CSP is the load-bearing one. Each non-obvious allowance:
   to self-host Monaco, drop the jsdelivr allowance.
 - `style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net` — Monaco
   injects inline styles and pulls CSS from the same CDN.
-- `connect-src 'self' https://api.corewar.example.com wss://api.corewar.example.com https://cdn.jsdelivr.net`
+- `connect-src 'self' https://api.corewar.example.com wss://api.corewar.example.com https://cdn.jsdelivr.net https://api.anthropic.com`
   — REST + Socket.IO to the backend (both schemes needed); jsdelivr is
   for Monaco's source maps, which devtools `fetch()`es when the
   inspector is open. Without the jsdelivr allowance on `connect-src`,
   the editor still works but the devtools console logs a CSP
-  violation on every page load with devtools open.
+  violation on every page load with devtools open. `api.anthropic.com`
+  is for the AI generator (#201): the browser calls Anthropic directly
+  with the player's own API key, so the key never reaches our backend.
+  No `script-src` allowance comes with it.
 - `worker-src 'self' blob:` — Monaco creates language-service workers
   via `URL.createObjectURL(blob)`. Without this, the editor logs CSP
   errors and falls back to the main thread.

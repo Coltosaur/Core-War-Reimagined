@@ -67,7 +67,7 @@ beforeEach(() => {
     page: 1,
     per_page: 100,
   });
-  mockGetAccount.mockResolvedValue({ email: 'vale@example.com' });
+  mockGetAccount.mockResolvedValue({ email: 'vale@example.com', ai_enabled: false });
 });
 
 afterEach(() => {

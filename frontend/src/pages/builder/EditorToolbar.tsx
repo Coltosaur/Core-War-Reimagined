@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { Link } from 'react-router-dom';
 import type { Warrior } from '../../warriors/library';
 import controls from '../../components/controls.module.css';
 import styles from './EditorToolbar.module.css';
@@ -14,6 +15,8 @@ type Props = {
   onTestInBattle: () => void;
   onBenchmark: () => void;
   onEvolve: () => void;
+  /** Show the AI generator link (#201). */
+  aiEnabled?: boolean;
   onImport: (name: string, source: string) => void;
   source: string;
 };
@@ -39,6 +42,7 @@ export default function EditorToolbar({
   onTestInBattle,
   onBenchmark,
   onEvolve,
+  aiEnabled = false,
   onImport,
   source,
 }: Props) {
@@ -113,6 +117,11 @@ export default function EditorToolbar({
       <button type="button" className={button} onClick={onEvolve} disabled={!selected}>
         Evolve &rarr;
       </button>
+      {aiEnabled && (
+        <Link className={button} to="/generate">
+          Generate with AI &rarr;
+        </Link>
+      )}
     </div>
   );
 }

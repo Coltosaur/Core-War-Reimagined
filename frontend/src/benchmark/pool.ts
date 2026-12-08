@@ -67,6 +67,7 @@ export function runPool(opts: {
   if (jobs.length === 0) {
     stop();
     resolve(tallies);
+    return { done, cancel: () => {} };
   }
 
   for (const w of workers) {
@@ -87,7 +88,7 @@ export function runPool(opts: {
         feed(w);
       }
     };
-    if (jobs.length > 0) w.postMessage(init);
+    w.postMessage(init);
   }
 
   return { done, cancel: () => fail(new CancelledError()) };

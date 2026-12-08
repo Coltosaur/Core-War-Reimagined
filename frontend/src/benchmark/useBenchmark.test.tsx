@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseWarrior } from 'core-war-engine';
+import init, { parseWarrior } from 'core-war-engine';
 import type { FromWorker, ToWorker } from './protocol';
 import type { WorkerLike } from './pool';
 import { useBenchmark, type BenchmarkWarrior } from './useBenchmark';
@@ -39,6 +39,21 @@ const w = (id: string, source = `MOV 0, 1 ; ${id}`): BenchmarkWarrior => ({
   label: id,
   source,
 });
+
+/** Holds init() pending until release() — the first wasm load. */
+function slowInit() {
+  let release!: () => void;
+  vi.mocked(init).mockImplementationOnce(
+    () => new Promise<void>((r) => (release = r)) as unknown as ReturnType<typeof init>,
+  );
+  return () => release();
+}
+
+const hanging = () => {
+  const f = new FakeWorker();
+  f.hang = true;
+  return f;
+};
 
 beforeEach(() => {
   FakeWorker.all = [];
@@ -151,5 +166,78 @@ describe('useBenchmark', () => {
     await waitFor(() => expect(result.current.status.kind).toBe('running'));
     unmount();
     expect(FakeWorker.all.every((x) => x.terminated)).toBe(true);
+  });
+
+  it('a second start while the first is still loading wins; the first never starts', async () => {
+    const release = slowInit();
+    const { result } = renderHook(() => useBenchmark(() => new FakeWorker()));
+    let first!: Promise<void>;
+    act(() => {
+      first = result.current.start({
+        warrior: w('me'),
+        opponents: [w('a', 'weak')],
+        ruleset: 'tiny',
+        rounds: 5,
+      });
+    });
+    expect(result.current.status).toEqual({ kind: 'preparing' });
+    await act(() =>
+      result.current.start({ warrior: w('me'), opponents: [w('b')], ruleset: 'tiny', rounds: 7 }),
+    );
+    release();
+    await act(() => first);
+    expect(result.current.status).toEqual({ kind: 'done' });
+    expect(result.current.rows.map((r) => [r.id, r.tally])).toEqual([
+      ['b', { wins: 0, ties: 7, losses: 0 }],
+    ]);
+    // Only the second run's workers ever existed.
+    expect(FakeWorker.all.every((x) => x.opponents.join() === 'MOV 0, 1 ; b')).toBe(true);
+  });
+
+  it('unmounting while loading starts no workers', async () => {
+    const release = slowInit();
+    const { result, unmount } = renderHook(() => useBenchmark(() => new FakeWorker()));
+    let running!: Promise<void>;
+    act(() => {
+      running = result.current.start({
+        warrior: w('me'),
+        opponents: [w('a')],
+        ruleset: 'tiny',
+        rounds: 5,
+      });
+    });
+    unmount();
+    release();
+    await running;
+    expect(FakeWorker.all).toHaveLength(0);
+  });
+
+  it('cancel while loading abandons the run', async () => {
+    const release = slowInit();
+    const { result } = renderHook(() => useBenchmark(hanging));
+    let running!: Promise<void>;
+    act(() => {
+      running = result.current.start({
+        warrior: w('me'),
+        opponents: [w('a')],
+        ruleset: 'tiny',
+        rounds: 5,
+      });
+    });
+    act(() => result.current.cancel());
+    expect(result.current.status).toEqual({ kind: 'cancelled' });
+    release();
+    await act(() => running);
+    expect(result.current.status).toEqual({ kind: 'cancelled' });
+    expect(FakeWorker.all).toHaveLength(0);
+  });
+
+  it('a failure before the workers start is shown as an error', async () => {
+    vi.mocked(init).mockImplementationOnce(() => Promise.reject(new Error('wasm fetch failed')));
+    const { result } = renderHook(() => useBenchmark(() => new FakeWorker()));
+    await act(() =>
+      result.current.start({ warrior: w('me'), opponents: [w('a')], ruleset: 'tiny', rounds: 5 }),
+    );
+    expect(result.current.status).toEqual({ kind: 'error', message: 'wasm fetch failed' });
   });
 });

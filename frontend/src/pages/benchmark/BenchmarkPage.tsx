@@ -24,9 +24,10 @@ export default function BenchmarkPage() {
   const library = useWarriorLibrary();
   const [params] = useSearchParams();
   const fromUrl = params.get('warrior');
-  const [warriorId, setWarriorId] = useState(
-    () => library.find((w) => w.id === fromUrl)?.id ?? library[0]?.id ?? '',
-  );
+  // Until the user picks, follow ?warrior= — it may arrive with the server
+  // sync after first render — falling back to the first warrior.
+  const [chosenId, setChosenId] = useState<string | null>(null);
+  const warriorId = chosenId ?? library.find((w) => w.id === fromUrl)?.id ?? library[0]?.id ?? '';
   const [ruleset, setRuleset] = useState<RulesetId>('standard');
   const [rounds, setRounds] = useState(50);
   // Classics on by default; your own warriors opt-in.
@@ -34,7 +35,7 @@ export default function BenchmarkPage() {
     () => new Set(library.filter((w) => w.isPreset).map((w) => w.id)),
   );
   const { status, rows, seed, lastRequest, start, cancel } = useBenchmark();
-  const running = status.kind === 'running';
+  const running = status.kind === 'running' || status.kind === 'preparing';
 
   const warrior = library.find((w) => w.id === warriorId);
   const opponents = library.filter((w) => picked.has(w.id));
@@ -66,8 +67,15 @@ export default function BenchmarkPage() {
 
   // Round 0 is the run's first round: the benchmarked warrior moves first,
   // so it is red, at the round's seeded placement.
+  // Only while both warriors still have the source that was benchmarked:
+  // the Battle page loads by id, so an edited (or deleted) warrior would
+  // replay a different battle.
   const watchUrl = (opponentId: string) => {
     if (!lastRequest || seed === null) return null;
+    const unchanged = (w: { id: string; source: string } | undefined) =>
+      !!w && library.find((l) => l.id === w.id)?.source === w.source;
+    const opponent = lastRequest.opponents.find((o) => o.id === opponentId);
+    if (!unchanged(lastRequest.warrior) || !unchanged(opponent)) return null;
     const q = new URLSearchParams({
       red: lastRequest.warrior.id,
       green: opponentId,
@@ -93,7 +101,7 @@ export default function BenchmarkPage() {
             className={controls.select}
             value={warriorId}
             disabled={running}
-            onChange={(e) => setWarriorId(e.target.value)}
+            onChange={(e) => setChosenId(e.target.value)}
           >
             {library.map((w) => (
               <option key={w.id} value={w.id}>
@@ -159,6 +167,7 @@ export default function BenchmarkPage() {
         {seed !== null && <span className={controls.field}>seed {seed}</span>}
       </div>
 
+      {status.kind === 'preparing' && <p className={styles.hint}>Preparing…</p>}
       {status.kind === 'running' && (
         <progress
           className={styles.progress}

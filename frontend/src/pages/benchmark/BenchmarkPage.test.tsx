@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { roundSeed } from 'core-war-engine';
 import BenchmarkPage from './BenchmarkPage';
 import { useBenchmark } from '../../benchmark/useBenchmark';
+import { getWarrior } from '../../warriors/library';
 
 vi.mock('../../benchmark/useBenchmark', async (orig) => ({
   ...(await orig<typeof import('../../benchmark/useBenchmark')>()),
@@ -38,14 +39,40 @@ describe('BenchmarkPage', () => {
     expect(screen.getByRole('button', { name: 'Run benchmark' })).toBeEnabled();
   });
 
-  it('shows rows, the total, and a Watch link that replays round 1', () => {
+  const doneWith = (dwarfSource: string) => {
+    const dwarf = getWarrior('preset:dwarf')!;
+    const imp = getWarrior('preset:imp')!;
     vi.mocked(useBenchmark).mockReturnValue({
       ...idle,
       status: { kind: 'done' },
       seed: 99,
       lastRequest: {
-        warrior: { id: 'preset:dwarf', label: 'Dwarf', source: 'x' },
-        opponents: [],
+        warrior: { ...dwarf, source: dwarfSource },
+        opponents: [imp],
+        ruleset: 'tiny',
+        rounds: 10,
+      },
+      rows: [{ id: 'preset:imp', label: 'Imp', tally: { wins: 4, ties: 6, losses: 0 } }],
+    });
+  };
+
+  it('hides Watch once a warrior has changed since the run', () => {
+    doneWith('MOV 0, 1 ; an older version');
+    renderAt('/benchmark');
+    expect(screen.getByRole('cell', { name: 'Imp' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Watch/ })).toBeNull();
+  });
+
+  it('shows rows, the total, and a Watch link that replays round 1', () => {
+    const dwarf = getWarrior('preset:dwarf')!;
+    const imp = getWarrior('preset:imp')!;
+    vi.mocked(useBenchmark).mockReturnValue({
+      ...idle,
+      status: { kind: 'done' },
+      seed: 99,
+      lastRequest: {
+        warrior: dwarf,
+        opponents: [imp],
         ruleset: 'tiny',
         rounds: 10,
       },
@@ -68,6 +95,14 @@ describe('BenchmarkPage', () => {
       seed: String(roundSeed(99, 0)),
       ruleset: 'tiny',
     });
+  });
+
+  it('offers Cancel, with the controls locked, while preparing', () => {
+    vi.mocked(useBenchmark).mockReturnValue({ ...idle, status: { kind: 'preparing' } });
+    renderAt('/benchmark');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Warrior')).toBeDisabled();
+    expect(screen.getByText('Preparing…')).toBeInTheDocument();
   });
 
   it('offers Cancel while running', () => {

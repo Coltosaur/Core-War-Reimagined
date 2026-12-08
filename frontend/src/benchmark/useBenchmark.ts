@@ -16,6 +16,8 @@ export type BenchmarkRow = {
 
 export type BenchmarkStatus =
   | { kind: 'idle' }
+  /** Loading the engine and checking the warriors; workers not started yet. */
+  | { kind: 'preparing' }
   | { kind: 'running'; jobsDone: number; jobsTotal: number }
   | { kind: 'done' }
   | { kind: 'cancelled' }
@@ -63,81 +65,108 @@ export function useBenchmark(createWorker: () => WorkerLike = defaultWorker) {
   const [seed, setSeed] = useState<number | null>(null);
   const [lastRequest, setLastRequest] = useState<BenchmarkRequest | null>(null);
   const cancelRef = useRef<(() => void) | null>(null);
+  // Bumped by every start and by unmount. A run whose id is no longer
+  // current stops at its next await and never writes state, so a second
+  // click (or leaving the page) during the wasm load can't leave two runs,
+  // or an orphaned one, going.
+  const runIdRef = useRef(0);
 
-  // Leaving the page stops the workers.
-  useEffect(() => () => cancelRef.current?.(), []);
+  // Leaving the page stops the workers, and any run still preparing.
+  useEffect(
+    () => () => {
+      runIdRef.current++;
+      cancelRef.current?.();
+    },
+    [],
+  );
 
   const start = useCallback(
     async (req: BenchmarkRequest) => {
+      const id = ++runIdRef.current;
+      const current = () => runIdRef.current === id;
       cancelRef.current?.();
+      cancelRef.current = null;
       const runSeed = newSeed();
       setSeed(runSeed);
       setLastRequest(req);
+      setRows([]);
+      setStatus({ kind: 'preparing' });
 
-      await init();
-      const config = MatchConfig.preset(req.ruleset);
-      const maxLength = config.maxLength;
-      config.free();
+      let run: ReturnType<typeof runPool>;
+      let jobsTotal: number;
+      try {
+        await init();
+        if (!current()) return;
+        const config = MatchConfig.preset(req.ruleset);
+        const maxLength = config.maxLength;
+        config.free();
 
-      const own = problemWith(req.warrior.source, maxLength);
-      if (own) {
-        setRows([]);
-        setStatus({ kind: 'error', message: `${req.warrior.label}: ${own}` });
+        const own = problemWith(req.warrior.source, maxLength);
+        if (own) {
+          setStatus({ kind: 'error', message: `${req.warrior.label}: ${own}` });
+          return;
+        }
+        const initial: BenchmarkRow[] = req.opponents.map((o) => {
+          const problem = problemWith(o.source, maxLength);
+          return {
+            id: o.id,
+            label: o.label,
+            tally: emptyTally(),
+            ...(problem ? { error: problem } : {}),
+          };
+        });
+        setRows(initial);
+        const playable = initial.flatMap((r, i) => (r.error ? [] : [i]));
+        if (playable.length === 0) {
+          setStatus({ kind: 'error', message: 'No opponent can be played under this ruleset.' });
+          return;
+        }
+
+        // Workers only see playable opponents, so a bad one can't fail the
+        // run: job opponent k is row playable[k].
+        const jobs = planJobs(
+          playable.map((_, k) => k),
+          req.rounds,
+        );
+        jobsTotal = jobs.length;
+        const workers = Array.from(
+          { length: workerCount(navigator.hardwareConcurrency, jobs.length) },
+          createWorker,
+        );
+        run = runPool({
+          workers,
+          jobs,
+          init: {
+            type: 'init',
+            ruleset: req.ruleset,
+            warrior: req.warrior.source,
+            opponents: playable.map((i) => req.opponents[i].source),
+            seed: runSeed,
+          },
+          onProgress: (opponent, tally, jobsDone) => {
+            if (!current()) return;
+            const row = playable[opponent];
+            setRows((prev) => prev.map((r, i) => (i === row ? { ...r, tally } : r)));
+            setStatus({ kind: 'running', jobsDone, jobsTotal });
+          },
+        });
+      } catch (e) {
+        if (current()) setStatus({ kind: 'error', message: messageOf(e) });
         return;
       }
-      const initial: BenchmarkRow[] = req.opponents.map((o) => {
-        const problem = problemWith(o.source, maxLength);
-        return {
-          id: o.id,
-          label: o.label,
-          tally: emptyTally(),
-          ...(problem ? { error: problem } : {}),
-        };
-      });
-      setRows(initial);
-      const playable = initial.flatMap((r, i) => (r.error ? [] : [i]));
-      if (playable.length === 0) {
-        setStatus({ kind: 'error', message: 'No opponent can be played under this ruleset.' });
-        return;
-      }
-
-      // Workers only see playable opponents, so a bad one can't fail the
-      // run: job opponent k is row playable[k].
-      const jobs = planJobs(
-        playable.map((_, k) => k),
-        req.rounds,
-      );
-      const workers = Array.from(
-        { length: workerCount(navigator.hardwareConcurrency, jobs.length) },
-        createWorker,
-      );
-      setStatus({ kind: 'running', jobsDone: 0, jobsTotal: jobs.length });
-      const run = runPool({
-        workers,
-        jobs,
-        init: {
-          type: 'init',
-          ruleset: req.ruleset,
-          warrior: req.warrior.source,
-          opponents: playable.map((i) => req.opponents[i].source),
-          seed: runSeed,
-        },
-        onProgress: (opponent, tally, jobsDone) => {
-          const row = playable[opponent];
-          setRows((prev) => prev.map((r, i) => (i === row ? { ...r, tally } : r)));
-          setStatus({ kind: 'running', jobsDone, jobsTotal: jobs.length });
-        },
-      });
       cancelRef.current = run.cancel;
+      setStatus({ kind: 'running', jobsDone: 0, jobsTotal });
       try {
         await run.done;
-        setStatus({ kind: 'done' });
+        if (current()) setStatus({ kind: 'done' });
       } catch (e) {
-        setStatus(
-          e instanceof CancelledError
-            ? { kind: 'cancelled' }
-            : { kind: 'error', message: messageOf(e) },
-        );
+        if (current()) {
+          setStatus(
+            e instanceof CancelledError
+              ? { kind: 'cancelled' }
+              : { kind: 'error', message: messageOf(e) },
+          );
+        }
       } finally {
         if (cancelRef.current === run.cancel) cancelRef.current = null;
       }
@@ -145,7 +174,14 @@ export function useBenchmark(createWorker: () => WorkerLike = defaultWorker) {
     [createWorker],
   );
 
-  const cancel = useCallback(() => cancelRef.current?.(), []);
+  const cancel = useCallback(() => {
+    // Cancelling while preparing abandons the run before workers start.
+    if (cancelRef.current) cancelRef.current();
+    else if (runIdRef.current > 0) {
+      runIdRef.current++;
+      setStatus((s) => (s.kind === 'preparing' ? { kind: 'cancelled' } : s));
+    }
+  }, []);
 
   return { status, rows, seed, lastRequest, start, cancel };
 }

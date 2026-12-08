@@ -2,6 +2,7 @@ import { useBattle } from './useBattle';
 import WarriorSelector from './WarriorSelector';
 import BattleControls from './BattleControls';
 import BattleStatus from './BattleStatus';
+import RulesetControls from './RulesetControls';
 import InspectorPanel from './InspectorPanel';
 import alertStyles from '../../components/alert.module.css';
 import gridStyles from '../../core/CoreGrid.module.css';
@@ -27,6 +28,10 @@ export default function BattlefieldPage() {
     userWarriors,
     gridRef,
     geometry,
+    rules,
+    setRules,
+    reroll,
+    maxSteps,
     tooltipRef,
     play,
     pause,
@@ -52,6 +57,8 @@ export default function BattlefieldPage() {
           userWarriors={userWarriors}
           onPickChange={handlePickChange}
         />
+
+        <RulesetControls rules={rules} onChange={setRules} onReroll={reroll} disabled={!ready} />
 
         {parseError && (
           <div role="alert" className={alertStyles.error}>
@@ -88,6 +95,7 @@ export default function BattlefieldPage() {
         <BattleStatus
           ready={ready}
           stepCount={stepCount}
+          maxSteps={maxSteps}
           warriors={warriors}
           resultCode={resultCode}
           resultWinner={resultWinner}

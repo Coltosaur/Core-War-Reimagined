@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import init, { parseWarrior, MatchState, type ParsedWarrior } from 'core-war-engine';
+import init, { parseWarrior, MatchConfig, MatchState, type ParsedWarrior } from 'core-war-engine';
 import { createCoreRenderer, type CoreRenderer } from '../../core/coreRenderer';
 import { formatCellTooltip } from '../../core/redcodeFormat';
-import { cellAddressAtPixel, gridGeometry, STANDARD_CORE_SIZE } from '../../core/gridGeometry';
+import { cellAddressAtPixel, gridGeometry } from '../../core/gridGeometry';
 import { LEGACY_SEAT_URL_PARAMS, SEAT_URL_PARAM } from '../../core/warriorColors';
 import { useWarriorLibrary, type Warrior } from '../../warriors/library';
 import { ONGOING } from './battleResult';
+import {
+  RULESET_CORE_SIZE,
+  newSeed,
+  rulesFromParams,
+  writeRulesToParams,
+  type BattleRules,
+} from './battleRules';
 import type { CellInfo } from './InspectorPanel';
 
 /** Warriors per sandbox battle. */
 const SEATS = 2;
-
-const GEOMETRY = gridGeometry(STANDARD_CORE_SIZE);
 
 function readCellFromMatch(match: MatchState, addr: number): CellInfo {
   return {
@@ -51,6 +56,16 @@ export function useBattle() {
       return pickInitial(library, fromUrl, seat);
     }),
   );
+  // The ruleset and placement (#197), from the URL so links reproduce a
+  // battle exactly.
+  const [rules, setRulesState] = useState<BattleRules>(() => rulesFromParams(searchParams));
+  const [maxSteps, setMaxSteps] = useState(0);
+  const geometry = useMemo(() => gridGeometry(RULESET_CORE_SIZE[rules.ruleset]), [rules.ruleset]);
+  // The pointer handlers read it through a ref so they stay stable.
+  const geometryRef = useRef(geometry);
+  useEffect(() => {
+    geometryRef.current = geometry;
+  }, [geometry]);
   const [warriors, setWarriors] = useState<{ name: string; alive: boolean; procs: number }[]>([]);
   const [processes, setProcesses] = useState<
     { warriorIdx: number; name: string; alive: boolean; pcs: number[] }[]
@@ -74,7 +89,7 @@ export function useBattle() {
   const readyRef = useRef(false);
 
   useEffect(() => {
-    const next = new URLSearchParams(searchParams);
+    const next = writeRulesToParams(rules, searchParams);
     warriorIds.forEach((id, seat) => {
       next.set(SEAT_URL_PARAM[seat], id);
       for (const legacy of LEGACY_SEAT_URL_PARAMS[seat] ?? []) next.delete(legacy);
@@ -82,7 +97,7 @@ export function useBattle() {
     if (next.toString() !== searchParams.toString()) {
       setSearchParams(next, { replace: true });
     }
-  }, [warriorIds, searchParams, setSearchParams]);
+  }, [warriorIds, rules, searchParams, setSearchParams]);
 
   const libraryById = useMemo(() => {
     const map = new Map<string, Warrior>();
@@ -101,7 +116,7 @@ export function useBattle() {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const addr = cellAddressAtPixel(GEOMETRY, x, y, rect.width, rect.height);
+    const addr = cellAddressAtPixel(geometryRef.current, x, y, rect.width, rect.height);
 
     if (addr < 0) {
       tip.style.display = 'none';
@@ -139,21 +154,24 @@ export function useBattle() {
       const rect = e.currentTarget.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      const addr = cellAddressAtPixel(GEOMETRY, x, y, rect.width, rect.height);
+      const addr = cellAddressAtPixel(geometryRef.current, x, y, rect.width, rect.height);
       if (addr >= 0) setSelection(addr);
     },
     [setSelection],
   );
 
+  // A new core size needs a new grid layout, so the renderer follows the
+  // geometry; it repaints whatever battle is already loaded.
   useEffect(() => {
     if (!gridRef.current) return;
-    const renderer = createCoreRenderer(gridRef.current, GEOMETRY);
+    const renderer = createCoreRenderer(gridRef.current, geometry);
     rendererRef.current = renderer;
+    if (matchRef.current) renderer.update(matchRef.current.coreOwnership());
     return () => {
       renderer.destroy();
       rendererRef.current = null;
     };
-  }, []);
+  }, [geometry]);
 
   // Stop a running battle when the page unmounts. Deliberately its own
   // effect: the loop must not rely on the renderer cleanup above nulling
@@ -161,11 +179,15 @@ export function useBattle() {
   useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
   const loadBattle = useCallback(
-    (ids: string[]) => {
+    (ids: string[], battleRules: BattleRules) => {
       if (!readyRef.current) return;
 
       cancelAnimationFrame(rafRef.current);
       setRunning(false);
+      // Whatever happens next, the previous battle is over: free it, and
+      // let nothing run against it.
+      matchRef.current?.free();
+      matchRef.current = null;
 
       const picked = ids.map((id) => libraryById.get(id));
       if (picked.some((w) => !w)) {
@@ -182,13 +204,39 @@ export function useBattle() {
         setParseError(`Parse error: ${msg}`);
         return;
       }
+      // The engine builds the ruleset, resolves placement (checking the
+      // minimum distance) and enforces the length limit; its messages are
+      // shown as they are.
+      const config = MatchConfig.preset(battleRules.ruleset);
+      let match: MatchState;
+      try {
+        const p = battleRules.placement;
+        if (p.kind === 'random') config.setRandomPlacement(p.seed);
+        if (p.kind === 'targeted') config.setExplicitPlacement([0, p.offset]);
+        const positions = config.positions(parsed.length);
+        match = MatchState.withConfig(config);
+        try {
+          // Engine id = seat, so the engine's winner id is the winning seat.
+          parsed.forEach((w, seat) => match.loadWarrior(seat, w, positions[seat]));
+        } catch (e) {
+          match.free();
+          throw e;
+        }
+        setMaxSteps(config.maxSteps);
+      } catch (e) {
+        setParseError(`Can't start this battle: ${e instanceof Error ? e.message : String(e)}`);
+        // Blank the grid: the previous battle is gone and must not look
+        // playable.
+        rendererRef.current?.update(new Uint8Array(RULESET_CORE_SIZE[battleRules.ruleset]));
+        setWarriors([]);
+        setProcesses([]);
+        setStepCount(0);
+        setResultCode(ONGOING);
+        return;
+      } finally {
+        config.free();
+      }
       setParseError(null);
-
-      const match = new MatchState(STANDARD_CORE_SIZE, 80_000);
-      // Engine id = seat, so the engine's winner id is the winning seat.
-      parsed.forEach((w, seat) => {
-        match.loadWarrior(seat, w, Math.floor((seat * STANDARD_CORE_SIZE) / parsed.length));
-      });
       matchRef.current = match;
       warriorNamesRef.current = parsed.map((w, seat) => w.name() ?? chosen[seat].label);
 
@@ -219,7 +267,7 @@ export function useBattle() {
       if (cancelled) return;
       readyRef.current = true;
       setReady(true);
-      loadBattle(warriorIds);
+      loadBattle(warriorIds, rules);
     });
     return () => {
       cancelled = true;
@@ -314,8 +362,8 @@ export function useBattle() {
     cancelAnimationFrame(rafRef.current);
     setRunning(false);
     setSelection(null);
-    loadBattle(warriorIds);
-  }, [loadBattle, warriorIds, setSelection]);
+    loadBattle(warriorIds, rules);
+  }, [loadBattle, warriorIds, rules, setSelection]);
 
   const handlePickChange = useCallback(
     (seat: number, id: string) => {
@@ -323,9 +371,26 @@ export function useBattle() {
       setWarriorIds(next);
       cancelAnimationFrame(rafRef.current);
       setRunning(false);
-      loadBattle(next);
+      loadBattle(next, rules);
     },
-    [loadBattle, warriorIds],
+    [loadBattle, warriorIds, rules],
+  );
+
+  /** Switch ruleset or placement; the battle restarts under the new rules. */
+  const setRules = useCallback(
+    (next: BattleRules) => {
+      setRulesState(next);
+      // A selected address may not exist in a smaller core.
+      setSelection(null);
+      loadBattle(warriorIds, next);
+    },
+    [loadBattle, warriorIds, setSelection],
+  );
+
+  /** Random placement with a fresh seed. */
+  const reroll = useCallback(
+    () => setRules({ ...rules, placement: { kind: 'random', seed: newSeed() } }),
+    [rules, setRules],
   );
 
   const selectCell = useCallback((addr: number) => setSelection(addr), [setSelection]);
@@ -350,7 +415,11 @@ export function useBattle() {
     presets,
     userWarriors,
     gridRef,
-    geometry: GEOMETRY,
+    geometry,
+    rules,
+    setRules,
+    reroll,
+    maxSteps,
     tooltipRef,
     play,
     pause,

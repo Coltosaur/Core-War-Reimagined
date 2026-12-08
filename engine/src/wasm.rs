@@ -49,6 +49,7 @@
 
 use wasm_bindgen::prelude::*;
 
+use crate::bench;
 use crate::config::{MatchConfig, Placement, Preset};
 use crate::parser::ParsedWarrior;
 use crate::vm::{MatchResult, MatchState};
@@ -57,6 +58,17 @@ use crate::Instruction;
 /// Largest integer a JS `number` holds exactly (2^53 - 1). Seeds cross the
 /// boundary as `number`, so the server only issues seeds up to this value.
 const MAX_SAFE_SEED: f64 = 9_007_199_254_740_991.0;
+
+/// A seed from JS: a non-negative integer no larger than
+/// `Number.MAX_SAFE_INTEGER`, so it survives the trip through a JS `number`.
+fn js_seed(seed: f64) -> Result<u64, JsValue> {
+    if !(seed.fract() == 0.0 && (0.0..=MAX_SAFE_SEED).contains(&seed)) {
+        return Err(JsValue::from_str(
+            "seed must be an integer between 0 and Number.MAX_SAFE_INTEGER",
+        ));
+    }
+    Ok(seed as u64)
+}
 
 // ─── Free functions ─────────────────────────────────────────────────
 
@@ -154,12 +166,9 @@ impl WasmMatchConfig {
     /// survives the trip through a JS `number` unchanged. Throws otherwise.
     #[wasm_bindgen(js_name = "setRandomPlacement")]
     pub fn set_random_placement(&mut self, seed: f64) -> Result<(), JsValue> {
-        if !(seed.fract() == 0.0 && (0.0..=MAX_SAFE_SEED).contains(&seed)) {
-            return Err(JsValue::from_str(
-                "seed must be an integer between 0 and Number.MAX_SAFE_INTEGER",
-            ));
-        }
-        self.inner.placement = Placement::Random { seed: seed as u64 };
+        self.inner.placement = Placement::Random {
+            seed: js_seed(seed)?,
+        };
         Ok(())
     }
 
@@ -448,4 +457,46 @@ impl WasmMatchState {
         let size = core.size();
         (0..size).map(|i| core.owner(i as i32)).collect()
     }
+}
+
+// ── Benchmark rounds (#199) ─────────────────────────────────────────
+
+/// Plays rounds `start .. start + count` of `a` against `b` under
+/// `config`'s ruleset (its placement mode is ignored: every round uses its
+/// own seeded random placement) and returns `[wins, ties, losses]` from
+/// `a`'s side. Split a run across workers by round ranges: the pieces add
+/// up to exactly the whole run. Throws on a bad seed or if a warrior can't
+/// be loaded (e.g. longer than the ruleset allows).
+#[wasm_bindgen(js_name = "runRounds")]
+pub fn run_rounds(
+    config: &WasmMatchConfig,
+    a: &WasmParsedWarrior,
+    b: &WasmParsedWarrior,
+    seed: f64,
+    start: u32,
+    count: u32,
+) -> Result<Vec<u32>, JsValue> {
+    let r = bench::run_rounds_range(
+        &config.inner,
+        &a.inner,
+        &b.inner,
+        js_seed(seed)?,
+        start,
+        count,
+    )
+    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(vec![r.wins, r.ties, r.losses])
+}
+
+/// The placement seed of round `round` in a run with base `seed`, to replay
+/// that round on the Battle page (with `MatchConfig.setRandomPlacement`).
+#[wasm_bindgen(js_name = "roundSeed")]
+pub fn round_seed(seed: f64, round: u32) -> Result<f64, JsValue> {
+    Ok(bench::round_setup(js_seed(seed)?, round).seed as f64)
+}
+
+/// Whether `a` moves first (seat 0) in round `round`; otherwise `b` does.
+#[wasm_bindgen(js_name = "roundAFirst")]
+pub fn round_a_first(round: u32) -> bool {
+    bench::round_setup(0, round).a_first
 }

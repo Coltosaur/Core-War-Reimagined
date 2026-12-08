@@ -6,6 +6,8 @@ import type { MatchStartPayload } from './matchPayloads';
 export type { MatchStartPayload } from './matchPayloads';
 
 export type WarriorState = {
+  /** The warrior's seat (colour is derived from it). */
+  seat: number;
   name: string;
   alive: boolean;
   procs: number;
@@ -40,6 +42,7 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
   const rendererRef = useRef<CoreRenderer | null>(null);
   const matchRef = useRef<MatchState | null>(null);
   const warriorNamesRef = useRef<string[]>([]);
+  const warriorSeatsRef = useRef<number[]>([]);
   const rafRef = useRef(0);
   const frameCountRef = useRef(0);
 
@@ -61,6 +64,7 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
     const next: WarriorState[] = [];
     for (let i = 0; i < m.warriorCount(); i++) {
       next.push({
+        seat: warriorSeatsRef.current[i] ?? i,
         name: names[i] ?? `Warrior ${i}`,
         alive: m.warriorIsAlive(i),
         procs: m.warriorProcessCount(i),
@@ -87,6 +91,7 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
         }
         matchRef.current = match;
         warriorNamesRef.current = names;
+        warriorSeatsRef.current = payload.players.map((p) => p.seat);
         if (rendererRef.current) {
           rendererRef.current.update(match.coreOwnership());
         }

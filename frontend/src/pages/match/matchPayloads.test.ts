@@ -41,9 +41,9 @@ const seatedStart = {
 describe('normalizeMatchStart', () => {
   it('reads the seated shape and orders players by seat', () => {
     const p = normalizeMatchStart(seatedStart);
-    expect(p.players.map((x) => x.username)).toEqual(['alice', 'bob']);
-    expect(p.outcome).toBe('win');
-    expect(p.winner_seat).toBe(1);
+    expect(p?.players.map((x) => x.username)).toEqual(['alice', 'bob']);
+    expect(p?.outcome).toBe('win');
+    expect(p?.winner_seat).toBe(1);
   });
 
   it('builds the same payload from a legacy red/blue backend', () => {
@@ -61,7 +61,23 @@ describe('normalizeMatchStart', () => {
     ['all_dead', 'all_dead', null],
   ] as const)('maps legacy result %s', (result, outcome, seat) => {
     const p = normalizeMatchStart({ ...legacyStart, result });
-    expect([p.outcome, p.winner_seat]).toEqual([outcome, seat]);
+    expect([p?.outcome, p?.winner_seat]).toEqual([outcome, seat]);
+  });
+});
+
+describe('normalizeMatchStart — malformed payloads', () => {
+  it.each(['steps_per_sec', 'playback_start_time_ms', 'core_size', 'match_id'] as const)(
+    'returns null when %s is missing instead of guessing',
+    (field) => {
+      const raw: Record<string, unknown> = { ...seatedStart };
+      delete raw[field];
+      expect(normalizeMatchStart(raw)).toBeNull();
+    },
+  );
+
+  it('falls back to the legacy fields when players is empty', () => {
+    const p = normalizeMatchStart({ ...legacyStart, players: [] });
+    expect(p?.players.map((x) => x.username)).toEqual(['alice', 'bob']);
   });
 });
 

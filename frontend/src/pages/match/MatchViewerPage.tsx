@@ -109,8 +109,8 @@ export default function MatchViewerPage() {
       </div>
 
       <div className={styles.warriors}>
-        {warriors.map((w, i) => (
-          <span key={i} style={{ color: warriorText(i) }}>
+        {warriors.map((w) => (
+          <span key={w.seat} style={{ color: warriorText(w.seat) }}>
             {w.name} — {w.alive ? `${w.procs} proc${w.procs === 1 ? '' : 's'}` : 'dead'}
           </span>
         ))}

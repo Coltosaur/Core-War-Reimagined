@@ -53,8 +53,8 @@ function replayState(overrides: Partial<ReturnType<typeof replayModule.useMatchR
     currentStep: 1234,
     totalSteps: 1234,
     warriors: [
-      { name: 'Imp', alive: true, procs: 1 },
-      { name: 'Dwarf', alive: false, procs: 0 },
+      { seat: 0, name: 'Imp', alive: true, procs: 1 },
+      { seat: 1, name: 'Dwarf', alive: false, procs: 0 },
     ],
     finished: false,
     parseError: null,

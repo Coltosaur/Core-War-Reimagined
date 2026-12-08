@@ -73,6 +73,11 @@ export default function LobbyPage() {
     });
     s.on('match:start', (raw: Parameters<typeof normalizeMatchStart>[0]) => {
       const data = normalizeMatchStart(raw);
+      if (!data) {
+        setError('Received an incomplete match from the server; it cannot be replayed.');
+        setPhase('idle');
+        return;
+      }
       // Hand off to the dedicated viewer route with the full replay payload.
       // The lobby's socket gets cleaned up on unmount; the viewer doesn't need
       // one because match:start carries everything for deterministic replay.

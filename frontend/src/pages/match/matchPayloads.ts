@@ -76,10 +76,15 @@ function bySeat<T extends SeatPlayer>(players: T[]): T[] {
   return [...players].sort((a, b) => a.seat - b.seat);
 }
 
+/** The seated list when present and non-empty, else the legacy fallback. */
+function seatedOr<T extends SeatPlayer>(players: T[] | undefined, legacy: () => T[]): T[] {
+  return players && players.length > 0 ? bySeat(players) : legacy();
+}
+
 export function normalizeMatchFound(raw: Partial<MatchFoundData> & LegacyNames): MatchFoundData {
   return {
     match_id: raw.match_id ?? '',
-    players: raw.players ? bySeat(raw.players) : legacySeats(raw),
+    players: seatedOr(raw.players, () => legacySeats(raw)),
   };
 }
 
@@ -92,37 +97,54 @@ type RawStart = Partial<MatchStartPayload> &
     blue_start?: number;
   };
 
-export function normalizeMatchStart(raw: RawStart): MatchStartPayload {
-  const players: StartPlayer[] = raw.players
-    ? bySeat(raw.players)
-    : [
-        {
-          seat: 0,
-          username: raw.red_username ?? '',
-          warrior_source: raw.red_warrior_source ?? '',
-          start: raw.red_start ?? 0,
-        },
-        {
-          seat: 1,
-          username: raw.blue_username ?? '',
-          warrior_source: raw.blue_warrior_source ?? '',
-          start: raw.blue_start ?? 0,
-        },
-      ];
+/**
+ * The replay payload, or `null` when it's missing something a faithful
+ * replay needs. No guessed defaults: a made-up `steps_per_sec` or start
+ * time would silently replay the wrong thing (a 1 step/sec default turns
+ * an 80k-step match into a day-long one).
+ */
+export function normalizeMatchStart(raw: RawStart): MatchStartPayload | null {
+  const players: StartPlayer[] = seatedOr(raw.players, () => [
+    {
+      seat: 0,
+      username: raw.red_username ?? '',
+      warrior_source: raw.red_warrior_source ?? '',
+      start: raw.red_start ?? 0,
+    },
+    {
+      seat: 1,
+      username: raw.blue_username ?? '',
+      warrior_source: raw.blue_warrior_source ?? '',
+      start: raw.blue_start ?? 0,
+    },
+  ]);
   const { outcome, winner_seat } =
     raw.outcome !== undefined
       ? { outcome: raw.outcome, winner_seat: raw.winner_seat ?? null }
       : legacyOutcome(raw.result);
+  const { match_id, core_size, max_steps, steps_taken, playback_start_time_ms, steps_per_sec } =
+    raw;
+  if (
+    !match_id ||
+    core_size === undefined ||
+    max_steps === undefined ||
+    steps_taken === undefined ||
+    playback_start_time_ms === undefined ||
+    !steps_per_sec ||
+    players.some((p) => !p.warrior_source)
+  ) {
+    return null;
+  }
   return {
-    match_id: raw.match_id ?? '',
+    match_id,
     players,
-    core_size: raw.core_size ?? 8000,
-    max_steps: raw.max_steps ?? 80_000,
-    steps_taken: raw.steps_taken ?? 0,
+    core_size,
+    max_steps,
+    steps_taken,
     outcome,
     winner_seat,
-    playback_start_time_ms: raw.playback_start_time_ms ?? 0,
-    steps_per_sec: raw.steps_per_sec ?? 1,
+    playback_start_time_ms,
+    steps_per_sec,
   };
 }
 
@@ -135,7 +157,7 @@ export function normalizeMatchResult(
       : legacyOutcome(raw.result);
   return {
     match_id: raw.match_id ?? '',
-    players: raw.players ? bySeat(raw.players) : legacySeats(raw),
+    players: seatedOr<ResultPlayer>(raw.players, () => legacySeats(raw)),
     steps_taken: raw.steps_taken ?? 0,
     outcome,
     winner_seat,

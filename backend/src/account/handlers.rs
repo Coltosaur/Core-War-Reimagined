@@ -15,20 +15,23 @@ use serde::Serialize;
 #[derive(Serialize)]
 pub struct AccountResponse {
     pub email: Option<String>,
+    /// Shows the AI warrior tools (#201). Only gates the UI: the player's
+    /// Anthropic API key never reaches this server.
+    pub ai_enabled: bool,
 }
 
 pub async fn me(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<Json<AccountResponse>, AppError> {
-    // Outer Option = row-exists?; inner Option = column-nullable. Users that
-    // registered without an email round-trip as `null` in the JSON body.
-    let email: Option<String> =
-        sqlx::query_scalar::<_, Option<String>>("SELECT email FROM users WHERE id = $1")
+    // `email` is nullable: users that registered without one round-trip
+    // as `null` in the JSON body.
+    let (email, ai_enabled): (Option<String>, bool) =
+        sqlx::query_as("SELECT email, ai_enabled FROM users WHERE id = $1")
             .bind(user.user_id)
             .fetch_optional(&state.db)
             .await?
             .ok_or_else(|| AppError::Unauthorized("User not found".into()))?;
 
-    Ok(Json(AccountResponse { email }))
+    Ok(Json(AccountResponse { email, ai_enabled }))
 }

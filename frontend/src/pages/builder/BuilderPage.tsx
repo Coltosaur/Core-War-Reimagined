@@ -31,6 +31,7 @@ export default function BuilderPage() {
     handleImport,
     handleTestInBattle,
     handleBenchmark,
+    handleEvolve,
     handleLabelChange,
     handleSourceChange,
   } = useBuilder();
@@ -57,6 +58,7 @@ export default function BuilderPage() {
           onDelete={handleDelete}
           onTestInBattle={handleTestInBattle}
           onBenchmark={handleBenchmark}
+          onEvolve={handleEvolve}
           onImport={handleImport}
         />
 

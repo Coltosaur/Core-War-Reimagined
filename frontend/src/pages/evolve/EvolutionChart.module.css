@@ -1,0 +1,101 @@
+/*
+ * Fitness chart (#200). Colours: --chart-best / --chart-mean (validated
+ * pair, see tokens.css). Mean is also dashed, so the two lines differ
+ * without colour.
+ */
+.figure {
+  margin: 0;
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  touch-action: pan-y;
+}
+
+.svg:focus-visible {
+  outline: 2px solid var(--necrotic);
+  outline-offset: 2px;
+}
+
+.grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.tick {
+  fill: var(--text-dim);
+  font-size: 11px;
+}
+
+.best,
+.mean {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.best {
+  stroke: var(--chart-best);
+}
+
+.mean {
+  stroke: var(--chart-mean);
+  stroke-dasharray: 6 4;
+}
+
+/* Labels wear text ink; the line next to them carries the colour. */
+.endLabel {
+  fill: var(--text-muted);
+  font-size: 12px;
+}
+
+.crosshair {
+  stroke: var(--text-dim);
+  stroke-width: 1;
+}
+
+.bestDot,
+.meanDot {
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.bestDot {
+  fill: var(--chart-best);
+}
+
+.meanDot {
+  fill: var(--chart-mean);
+}
+
+.readout {
+  margin: var(--space-1) 0 0;
+  color: var(--text-muted);
+  font-size: var(--fs-100);
+  font-variant-numeric: tabular-nums;
+}
+
+.table {
+  margin-top: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-100);
+}
+
+.table table {
+  margin-top: var(--space-2);
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th,
+.table td {
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+}

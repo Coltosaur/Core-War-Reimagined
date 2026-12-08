@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import init, { MatchConfig, parseWarrior } from 'core-war-engine';
+import init, { MatchConfig } from 'core-war-engine';
+import { messageOf, problemWith } from './fit';
 import type { RulesetId } from '../pages/battlefield/battleRules';
 import { newSeed } from '../pages/battlefield/battleRules';
 import { emptyTally, planJobs, workerCount, type Tally } from './plan';
@@ -35,25 +36,10 @@ export type BenchmarkRequest = {
 /** Upper bound on rounds per opponent, to keep a run to a sane length. */
 export const MAX_ROUNDS = 1000;
 
-const defaultWorker = (): WorkerLike =>
+export const defaultWorker = (): WorkerLike =>
   new Worker(new URL('./benchmark.worker.ts', import.meta.url), {
     type: 'module',
   }) as unknown as WorkerLike;
-
-const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/**
- * Checks a source can be played under `ruleset` (parses, fits max length),
- * on the main thread, so problems show per row instead of failing workers.
- */
-function problemWith(source: string, maxLength: number): string | null {
-  try {
-    const n = parseWarrior(source).instructionCount();
-    return n > maxLength ? `${n} instructions; this ruleset allows ${maxLength}` : null;
-  } catch (e) {
-    return `doesn't parse: ${messageOf(e)}`;
-  }
-}
 
 /**
  * Runs a benchmark (#199): the warrior against each opponent for `rounds`

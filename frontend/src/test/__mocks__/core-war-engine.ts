@@ -21,6 +21,8 @@ export const parseWarrior = vi.fn((source: string) => {
     author: () => 'Test Author',
     instructionCount: () => 1,
     startOffset: () => 0,
+    toRedcode: () => source,
+    free: () => {},
   };
 });
 
@@ -227,6 +229,29 @@ export const runRounds = vi.fn(
 export const roundSeed = vi.fn((seed: number, round: number) => (seed + round * 7919) % 2 ** 53);
 
 export const roundAFirst = vi.fn((round: number) => round % 2 === 0);
+
+/**
+ * Evolution stand-ins (#200), deterministic but NOT the engine's operators:
+ * the initial population is `MOV 0, i`, and a generation replaces the
+ * (last) worst warrior with the best one's source + "'" (a distinct
+ * "child").
+ */
+export const evolveInitial = vi.fn(
+  (_c: MatchConfig, size: number, _seed: number, from?: string): string[] => {
+    void [_c, _seed];
+    return Array.from({ length: size }, (_, i) => (i === 0 && from ? from : `MOV 0, ${i}`));
+  },
+);
+
+export const evolveNext = vi.fn(
+  (_c: MatchConfig, sources: string[], fitness: Float64Array | number[]): string[] => {
+    void _c;
+    const f = Array.from(fitness);
+    const best = f.indexOf(Math.max(...f));
+    const worst = f.lastIndexOf(Math.min(...f));
+    return sources.map((s, i) => (i === worst && worst !== best ? `${sources[best]}'` : s));
+  },
+);
 
 export type ParsedWarrior = ReturnType<typeof parseWarrior>;
 

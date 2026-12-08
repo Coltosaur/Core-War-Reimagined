@@ -82,7 +82,9 @@ describe('useBenchmark', () => {
   });
 
   it('skips opponents that cannot be played, without sending them to workers', async () => {
-    const tooLong = { instructionCount: () => 50 } as unknown as ReturnType<typeof parseWarrior>;
+    const tooLong = { instructionCount: () => 50, free: () => {} } as unknown as ReturnType<
+      typeof parseWarrior
+    >;
     const real = vi.mocked(parseWarrior).getMockImplementation()!;
     vi.mocked(parseWarrior).mockImplementation((src: string) =>
       src.includes('LONG') ? tooLong : real(src),

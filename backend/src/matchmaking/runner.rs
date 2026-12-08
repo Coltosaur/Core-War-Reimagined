@@ -42,6 +42,8 @@ pub enum MatchExecuteError {
     Battle(BattleError),
     /// Rated matches are two-seat only until Elo is generalised.
     UnsupportedSeatCount(usize),
+    /// Rated matches must use the rated preset with seeded placement.
+    NotRatedRuleset(Ruleset),
     Db(sqlx::Error),
     Panic(String),
 }
@@ -53,6 +55,7 @@ impl fmt::Display for MatchExecuteError {
             Self::UnsupportedSeatCount(n) => {
                 write!(f, "rated matches need exactly 2 seats, got {n}")
             }
+            Self::NotRatedRuleset(r) => write!(f, "{r:?} is not allowed for rated play"),
             Self::Db(e) => write!(f, "DB error: {e}"),
             Self::Panic(e) => write!(f, "Battle task panic: {e}"),
         }
@@ -109,6 +112,11 @@ pub async fn execute_and_persist_match(
 ) -> Result<MatchOutcome, MatchExecuteError> {
     if seats.len() != 2 {
         return Err(MatchExecuteError::UnsupportedSeatCount(seats.len()));
+    }
+    // Checked before the battle runs (the DB would refuse the row anyway,
+    // but only after a full battle on a blocking thread).
+    if !ruleset.is_rated_eligible() {
+        return Err(MatchExecuteError::NotRatedRuleset(ruleset));
     }
     let sources: Vec<String> = seats.iter().map(|s| s.source.clone()).collect();
     let config = ruleset.config();

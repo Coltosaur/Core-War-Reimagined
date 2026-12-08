@@ -98,8 +98,9 @@ async fn try_insert_match(
     };
     let mut tx = pool.begin().await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO matches (outcome, winner_seat, steps_taken, rated, ruleset, placement_seed) \
-         VALUES ($1, $2, 10, $3, 'standard', CASE WHEN $3 THEN 1 END) RETURNING id",
+        "INSERT INTO matches \
+           (outcome, winner_seat, steps_taken, rated, ruleset, core_size, max_steps, placement_seed) \
+         VALUES ($1, $2, 10, $3, 'standard', 8000, 80000, CASE WHEN $3 THEN 1 END) RETURNING id",
     )
     .bind(outcome)
     .bind(winner_seat)

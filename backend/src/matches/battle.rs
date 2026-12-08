@@ -19,6 +19,9 @@ pub const REPLAY_STEPS_PER_SEC: u32 = 2000;
 /// enforces the same bound.
 pub const MAX_JS_SAFE_SEED: u64 = (1 << 53) - 1;
 
+/// The ruleset every rated match is played under (#198).
+pub const RATED_PRESET: Preset = Preset::Standard;
+
 /// A fresh placement seed from the OS RNG, within [`MAX_JS_SAFE_SEED`].
 pub fn new_seed() -> u64 {
     rand::rngs::OsRng.next_u64() & MAX_JS_SAFE_SEED
@@ -38,9 +41,15 @@ impl Ruleset {
     /// fixed offset.
     pub fn rated() -> Self {
         Self {
-            preset: Preset::Standard,
+            preset: RATED_PRESET,
             seed: Some(new_seed()),
         }
+    }
+
+    /// Whether a rated match may be played under this ruleset (the DB
+    /// enforces the same rule).
+    pub fn is_rated_eligible(&self) -> bool {
+        self.preset == RATED_PRESET && self.seed.is_some()
     }
 
     /// The engine config this ruleset resolves to.
@@ -134,8 +143,17 @@ pub enum BattleError {
 
 impl BattleError {
     /// True when the player's warrior is at fault (a 4xx, not a 5xx).
+    /// Id errors come from the server's own seat → id assignment, so they
+    /// are bugs, not the player's doing.
     pub fn is_player_error(&self) -> bool {
-        matches!(self, Self::Parse { .. } | Self::Rejected { .. })
+        matches!(
+            self,
+            Self::Parse { .. }
+                | Self::Rejected {
+                    error: WarriorLoadError::TooLong { .. },
+                    ..
+                }
+        )
     }
 }
 
@@ -278,6 +296,30 @@ mod tests {
         assert!(seeds.len() > 15, "seeds should vary: {seeds:?}");
         assert!(seeds.iter().all(|&s| s <= MAX_JS_SAFE_SEED));
         assert_eq!(Ruleset::rated().preset, Preset::Standard);
+    }
+
+    #[test]
+    fn id_errors_are_server_errors() {
+        let e = BattleError::Rejected {
+            seat: 1,
+            error: WarriorLoadError::DuplicateId { id: 0 },
+        };
+        assert!(!e.is_player_error());
+    }
+
+    #[test]
+    fn only_seeded_standard_is_rated_eligible() {
+        assert!(Ruleset::rated().is_rated_eligible());
+        let unseeded = Ruleset {
+            preset: Preset::Standard,
+            seed: None,
+        };
+        let tiny = Ruleset {
+            preset: Preset::Tiny,
+            seed: Some(1),
+        };
+        assert!(!unseeded.is_rated_eligible());
+        assert!(!tiny.is_rated_eligible());
     }
 
     #[test]

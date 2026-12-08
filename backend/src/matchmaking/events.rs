@@ -1,5 +1,5 @@
 use crate::auth::socket::{get_auth, require_auth};
-use crate::matches::battle::{Ruleset, REPLAY_STEPS_PER_SEC};
+use crate::matches::battle::{Ruleset, RATED_PRESET, REPLAY_STEPS_PER_SEC};
 use crate::matchmaking::queue::{JoinOutcome, QueueEntry, RedisQueue};
 use crate::matchmaking::runner::{execute_and_persist_match, Seat};
 use crate::models::warrior::Warrior;
@@ -228,7 +228,7 @@ pub fn register_events(socket: &SocketRef, io: SocketIo, queue: RedisQueue, db: 
                     }
                     JoinOutcome::Matched(first, second) => {
                         info!("match found: {} vs {}", first.username, second.username);
-                        run_matched_battle(io, pool, vec![first, second]).await;
+                        run_matched_battle(io, pool, q, vec![first, second]).await;
                     }
                 }
             }
@@ -281,7 +281,7 @@ pub fn register_events(socket: &SocketRef, io: SocketIo, queue: RedisQueue, db: 
 fn check_rated_warrior(source: &str) -> Result<(), String> {
     let parsed =
         parse_warrior(source).map_err(|_| "Warrior source has parse errors".to_string())?;
-    let max_length = Ruleset::rated().config().max_length;
+    let max_length = RATED_PRESET.config().max_length;
     let length = parsed.instructions().len();
     if length > max_length {
         return Err(format!(
@@ -299,7 +299,7 @@ fn socket_is_live(io: &SocketIo, socket_id: &str) -> bool {
     live_socket(io, socket_id).is_some()
 }
 
-async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) {
+async fn run_matched_battle(io: SocketIo, db: PgPool, queue: RedisQueue, players: Vec<QueueEntry>) {
     // Two seats until melee exists; the queue only ever pairs two. Checked
     // before anything joins a room, so a bad pairing leaves no trace.
     let [first, second] = &players[..] else {
@@ -320,6 +320,53 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) 
                 return;
             }
         }
+    }
+
+    // Re-check the exact sources the battle will run, before announcing
+    // anything. A warrior can be edited while queued; checking here (not
+    // only at queue:join) means a now-invalid warrior can't break the match
+    // for its opponent. The battle runs these same strings, so nothing can
+    // change between this check and the battle.
+    let invalid: Vec<(usize, String)> = sources
+        .iter()
+        .enumerate()
+        .filter_map(|(seat, src)| check_rated_warrior(src).err().map(|e| (seat, e)))
+        .collect();
+    if !invalid.is_empty() {
+        for (seat, problem) in &invalid {
+            let p = &players[*seat];
+            warn!("{}'s warrior no longer qualifies: {problem}", p.username);
+            if let Some(sock) = live_socket(&io, &p.socket_id) {
+                let _ = sock.emit(
+                    "queue:error",
+                    &serde_json::json!({
+                        "error": format!("Your warrior changed while queued: {problem}")
+                    }),
+                );
+            }
+        }
+        // Everyone else never saw match:found, so they're still "searching":
+        // quietly put them back in the queue (and play them if that pairs).
+        for (seat, p) in players.iter().enumerate() {
+            if invalid.iter().any(|(s, _)| *s == seat) {
+                continue;
+            }
+            let is_live = |e: &QueueEntry| socket_is_live(&io, &e.socket_id);
+            match queue.join_live(p.clone(), is_live).await {
+                Ok(JoinOutcome::Matched(a, b)) => {
+                    Box::pin(run_matched_battle(
+                        io.clone(),
+                        db.clone(),
+                        queue.clone(),
+                        vec![a, b],
+                    ))
+                    .await;
+                }
+                Ok(_) => info!("requeued {} after opponent was invalid", p.username),
+                Err(e) => error!("Redis error requeueing {}: {e}", p.username),
+            }
+        }
+        return;
     }
 
     // Picked here rather than by the INSERT so `match:found` can go out

@@ -83,8 +83,8 @@ async fn insert_match(
     secs_ago: i32,
 ) -> Uuid {
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO matches (ruleset, outcome, steps_taken, rated, created_at) \
-         VALUES ('standard', 'tie', 80000, FALSE, now() - make_interval(secs => $1)) \
+        "INSERT INTO matches (ruleset, core_size, max_steps, outcome, steps_taken, rated, created_at) \
+         VALUES ('standard', 8000, 80000, 'tie', 80000, FALSE, now() - make_interval(secs => $1)) \
          RETURNING id",
     )
     .bind(secs_ago as f64)
@@ -381,8 +381,8 @@ async fn get_match_by_id_and_404(pool: PgPool) {
     assert_eq!(json["id"], id.to_string());
     assert_eq!(json["outcome"], "tie");
     assert_eq!(json["winner_seat"], Value::Null);
-    assert_eq!(json["core_size"], 8000); // column default
-    assert_eq!(json["max_steps"], 80000); // column default
+    assert_eq!(json["core_size"], 8000);
+    assert_eq!(json["max_steps"], 80000);
 
     let (status, json) = send(
         router.clone(),

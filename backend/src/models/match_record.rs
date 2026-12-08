@@ -34,6 +34,10 @@ pub struct ParticipantRecord {
     pub rating_after: Option<i32>,
     /// Where this seat's warrior was loaded.
     pub start_position: i32,
+    /// The source snapshot (#176). Never serialized here: it is served only
+    /// by the replay endpoint.
+    #[serde(skip)]
+    pub warrior_source: Option<String>,
 }
 
 /// A match as the API returns it: the row plus its seats, in seat order.

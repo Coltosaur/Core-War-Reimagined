@@ -681,8 +681,9 @@ async fn a_stored_match_replays_to_the_identical_result(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn rated_match_without_a_seed_is_rejected_by_the_schema(pool: PgPool) {
-    // Rated play is pinned to standard + seeded placement.
+async fn rated_match_needs_seeded_standard(pool: PgPool) {
+    // Rated play is pinned to standard + seeded placement: refused before
+    // the battle runs.
     let s = seed_users_and_warriors(&pool, IMP, IMP).await;
     let seats = [
         Seat {
@@ -708,7 +709,7 @@ async fn rated_match_without_a_seed_is_rejected_by_the_schema(pool: PgPool) {
     ] {
         let result = execute_and_persist_match(&pool, Uuid::new_v4(), &seats, ruleset).await;
         assert!(
-            matches!(result, Err(MatchExecuteError::Db(_))),
+            matches!(result, Err(MatchExecuteError::NotRatedRuleset(_))),
             "{ruleset:?} must not be rated: {result:?}"
         );
     }
@@ -741,5 +742,54 @@ async fn rated_matches_get_fresh_seeds(pool: PgPool) {
     assert!(
         positions.len() > 1,
         "rematches should land at different offsets"
+    );
+}
+
+#[sqlx::test]
+async fn schema_pins_rated_rows_and_ruleset_dimensions(pool: PgPool) {
+    // The DB backs up the code: even a raw INSERT can't record a rated
+    // match off the rated ruleset, or a ruleset whose sizes don't match.
+    let insert = |ruleset: &'static str, core: i32, steps: i32, seed: Option<i64>, rated: bool| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO matches \
+                   (ruleset, core_size, max_steps, placement_seed, outcome, steps_taken, rated) \
+                 VALUES ($1, $2, $3, $4, 'tie', 1, $5)",
+            )
+            .bind(ruleset)
+            .bind(core)
+            .bind(steps)
+            .bind(seed)
+            .bind(rated)
+            .execute(&pool)
+            .await
+            .map_err(|e| {
+                e.as_database_error()
+                    .and_then(|d| d.constraint().map(str::to_owned))
+            })
+        }
+    };
+    assert!(insert("standard", 8000, 80000, Some(1), true).await.is_ok());
+    assert!(insert("tiny", 800, 8000, None, false).await.is_ok());
+    assert_eq!(
+        insert("standard", 8000, 80000, None, true)
+            .await
+            .unwrap_err(),
+        Some("matches_rated_ruleset_pinned".into())
+    );
+    assert_eq!(
+        insert("tiny", 800, 8000, Some(1), true).await.unwrap_err(),
+        Some("matches_rated_ruleset_pinned".into())
+    );
+    assert_eq!(
+        insert("tiny", 8000, 80000, None, false).await.unwrap_err(),
+        Some("matches_ruleset_dimensions".into())
+    );
+    assert_eq!(
+        insert("standard", 8000, 80000, Some(1 << 53), false)
+            .await
+            .unwrap_err(),
+        Some("matches_placement_seed_js_safe".into())
     );
 }

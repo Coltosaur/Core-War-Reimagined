@@ -7,6 +7,20 @@ ALTER TABLE matches ALTER COLUMN ruleset DROP DEFAULT;
 ALTER TABLE matches
     ADD CONSTRAINT matches_ruleset_known CHECK (ruleset IN ('nano', 'tiny', 'standard', 'big'));
 
+-- A ruleset fixes the core size and step limit, so the row can't disagree
+-- with itself (a replay reads both). Every existing row is standard.
+ALTER TABLE matches ALTER COLUMN core_size DROP DEFAULT;
+ALTER TABLE matches ALTER COLUMN max_steps DROP DEFAULT;
+ALTER TABLE matches
+    ADD CONSTRAINT matches_ruleset_dimensions CHECK (
+        (ruleset, core_size, max_steps) IN (
+            ('nano', 80, 800),
+            ('tiny', 800, 8000),
+            ('standard', 8000, 80000),
+            ('big', 55440, 500000)
+        )
+    );
+
 -- Seeds must survive a JS `number` (the browser replays from them), so they
 -- are capped at 2^53 - 1.
 ALTER TABLE matches ADD COLUMN placement_seed BIGINT

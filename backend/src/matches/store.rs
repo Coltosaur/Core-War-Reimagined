@@ -88,7 +88,7 @@ async fn with_participants(
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let participants = sqlx::query_as::<_, ParticipantRecord>(
         "SELECT p.match_id, p.seat, p.user_id, u.username, p.warrior_id, \
-                p.rating_before, p.rating_after, p.start_position \
+                p.rating_before, p.rating_after, p.start_position, p.warrior_source \
          FROM match_participants p JOIN users u ON u.id = p.user_id \
          WHERE p.match_id = ANY($1) \
          ORDER BY p.match_id, p.seat",
@@ -166,12 +166,11 @@ pub async fn list_for_participant(
 }
 
 /// One seat of a replay: everything a client needs to load it.
-#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ReplayPlayer {
     pub seat: i16,
     pub username: String,
     pub warrior_source: String,
-    #[sqlx(rename = "start_position")]
     pub start: i32,
 }
 
@@ -219,24 +218,17 @@ pub async fn fetch_replay(
         .await?
         .ok_or(ReplayError::NotFound)?;
 
-    let rows: Vec<(i16, String, Option<String>, i32)> = sqlx::query_as(
-        "SELECT p.seat, u.username, p.warrior_source, p.start_position \
-         FROM match_participants p JOIN users u ON u.id = p.user_id \
-         WHERE p.match_id = $1 ORDER BY p.seat",
-    )
-    .bind(match_id)
-    .fetch_all(db)
-    .await?;
-
-    let players = rows
-        .into_iter()
-        .map(|(seat, username, source, start)| {
-            source
+    let players = record
+        .participants
+        .iter()
+        .map(|p| {
+            p.warrior_source
+                .clone()
                 .map(|warrior_source| ReplayPlayer {
-                    seat,
-                    username,
+                    seat: p.seat,
+                    username: p.username.clone(),
                     warrior_source,
-                    start,
+                    start: p.start_position,
                 })
                 .ok_or(ReplayError::NotRecorded)
         })

@@ -86,14 +86,15 @@ cd ..
 
 ```bash
 cd backend
+cargo run --bin core-war-migrate   # first run, and whenever backend/migrations/ changes
 cargo run
 ```
 
-On first run, the backend automatically connects to Postgres and applies database migrations. You should see:
+The backend does not migrate by itself: it checks the schema at startup and refuses to run against one that is behind (`database schema is behind this binary`). Then you should see:
 
 ```
 INFO core_war_backend::db: connected to postgres
-INFO core_war_backend::db: migrations applied
+INFO core_war_backend: schema verified
 INFO core_war_backend: listening on 0.0.0.0:3001
 ```
 

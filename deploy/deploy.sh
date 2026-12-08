@@ -90,7 +90,12 @@ printf '%s\n' "$BACKEND_IMAGE_TAG" > .backend-image-tag
 # `up -d` reattaches the containers it doesn't recreate without their
 # service-name aliases and the backend can't resolve postgres. CI checks for
 # that and recreates only when needed; this escape hatch just always does.
-./compose.sh up -d --build --force-recreate
+./compose.sh build backend
+# Migrations run before the new server starts (#77); the server refuses a
+# schema that is behind.
+./compose.sh up -d --wait postgres
+./compose.sh run --rm --no-deps backend core-war-migrate
+./compose.sh up -d --force-recreate
 ./compose.sh ps
 REMOTE
 

@@ -1,6 +1,6 @@
 use core_war_backend::{app, auth, config::Config, db, AppConfig, AppState};
 use std::net::SocketAddr;
-use tracing::info;
+use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -16,6 +16,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = Config::from_env()?;
     let pool = db::init_pool(&config.database_url).await?;
+    // Migrations are a deploy step (#77); refuse to serve a schema this
+    // binary doesn't match rather than fail on the first query that needs it.
+    // Logged with Display (the fix to run), not `?`'s Debug output.
+    if let Err(e) = db::verify_schema(&pool).await {
+        error!("{e}");
+        std::process::exit(1);
+    }
+    info!("schema verified");
 
     auth::password::warm_dummy_hash();
 

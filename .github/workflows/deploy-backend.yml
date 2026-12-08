@@ -198,6 +198,21 @@ jobs:
           # later step fails. docker-compose.prod.yml has no fallback tag.
           printf '%s\n' "$BACKEND_IMAGE_TAG" > .backend-image-tag
 
+          # Migrations are their own step (#77), run from the image being
+          # deployed, before its server starts. The server refuses to start
+          # against a schema that is behind, so a skipped or failed
+          # migration can't serve traffic half-working. A failed migration
+          # rolls back (each one runs in a transaction) and stops the
+          # deploy here, with the previous backend still serving: that
+          # works because migrations are additive (expand first, contract
+          # in a later release; see deploy/README.md).
+          echo "==> Running migrations"
+          ./compose.sh up -d --wait postgres
+          if ! ./compose.sh run --rm --no-deps backend core-war-migrate; then
+              echo "ERROR: migrations failed; the previous backend is still running" >&2
+              exit 1
+          fi
+
           echo "==> Restarting stack"
           ./compose.sh up -d --remove-orphans
 

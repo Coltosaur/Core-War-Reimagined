@@ -77,6 +77,8 @@ backend/   Rust (axum + socketioxide + tokio). Postgres via sqlx, Redis via redi
 
 The visualizer plan is PixiJS for the 8000-cell memory grid; code editor is Monaco with custom Redcode syntax. Enums are encoded as `u8` discriminants (all three — `Opcode`, `Modifier`, `AddressMode` — have `#[repr(u8)]` for zero-cost casting).
 
+**Match players are numbered seats (#121):** `matches` holds `outcome` (`win`/`tie`/`all_dead`) + nullable `winner_seat`; each player is a `match_participants` row `(match_id, seat, user_id, warrior_id, rated, rating_before, rating_after)`. There are no red/blue columns. `rated` is mirrored onto participants via a composite FK (`ON UPDATE CASCADE`) so the partial unique index `match_participants_rated_user_once` makes a rated self-match impossible at the DB level. `warrior_id` is `ON DELETE SET NULL` (deleting a warrior keeps its match history). Backend battle code lives in `matches/battle.rs` (`run_battle`, `Outcome`) and persistence in `matches/store.rs`, shared by matchmaking and `POST /api/matches` (body: `{"warrior_ids": [seat0, seat1]}`). Socket `match:*` payloads carry `players[]`, `outcome`, `winner_seat` plus the **legacy red/blue fields for one transition release** (marked in `matchmaking/events.rs`); remove them once every deployed frontend reads `players`. Seat → colour is decided only in the frontend.
+
 **Frontend ↔ Backend:** Socket.IO over WebSockets for live battle streaming, plus REST for auth/leaderboards. CORS is keyed off `FRONTEND_URL` (defaults to `http://localhost:5173`).
 
 ## Common commands

@@ -50,12 +50,11 @@ async fn fetch_match_stats(
     sqlx::query_as::<_, (i64, i64, i64, i64)>(
         "SELECT \
            COUNT(*), \
-           COUNT(*) FILTER (WHERE (red_user_id = $1 AND result = 'red_win') \
-                                OR (blue_user_id = $1 AND result = 'blue_win')), \
-           COUNT(*) FILTER (WHERE (red_user_id = $1 AND result = 'blue_win') \
-                                OR (blue_user_id = $1 AND result = 'red_win')), \
-           COUNT(*) FILTER (WHERE result IN ('tie', 'all_dead')) \
-         FROM matches WHERE rated AND (red_user_id = $1 OR blue_user_id = $1)",
+           COUNT(*) FILTER (WHERE m.outcome = 'win' AND m.winner_seat = p.seat), \
+           COUNT(*) FILTER (WHERE m.outcome = 'win' AND m.winner_seat <> p.seat), \
+           COUNT(*) FILTER (WHERE m.outcome IN ('tie', 'all_dead')) \
+         FROM match_participants p JOIN matches m ON m.id = p.match_id \
+         WHERE p.rated AND p.user_id = $1",
     )
     .bind(user_id)
     .fetch_one(db)

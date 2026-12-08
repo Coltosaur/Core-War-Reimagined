@@ -75,32 +75,51 @@ async fn insert_warrior(pool: &PgPool, user_id: Uuid, name: &str, secs_ago: i32)
     .unwrap()
 }
 
-async fn insert_match(pool: &PgPool, red: (Uuid, Uuid), blue: (Uuid, Uuid), result: &str) {
-    try_insert_match(pool, red, blue, result, true)
+async fn insert_match(pool: &PgPool, seat0: (Uuid, Uuid), seat1: (Uuid, Uuid), result: &str) {
+    try_insert_match(pool, seat0, seat1, result, true)
         .await
         .unwrap();
 }
 
+/// Inserts a match and its two seats in one transaction. `result` is
+/// `"seat0_win"`, `"seat1_win"`, `"tie"` or `"all_dead"`; each seat is a
+/// `(warrior, user)` pair.
 async fn try_insert_match(
     pool: &PgPool,
-    (red_w, red_u): (Uuid, Uuid),
-    (blue_w, blue_u): (Uuid, Uuid),
+    seat0: (Uuid, Uuid),
+    seat1: (Uuid, Uuid),
     result: &str,
     rated: bool,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO matches (red_warrior_id, blue_warrior_id, red_user_id, blue_user_id, \
-           result, steps_taken, rated) VALUES ($1, $2, $3, $4, $5, 10, $6)",
+    let (outcome, winner_seat): (&str, Option<i16>) = match result {
+        "seat0_win" => ("win", Some(0)),
+        "seat1_win" => ("win", Some(1)),
+        other => (other, None),
+    };
+    let mut tx = pool.begin().await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO matches (outcome, winner_seat, steps_taken, rated) \
+         VALUES ($1, $2, 10, $3) RETURNING id",
     )
-    .bind(red_w)
-    .bind(blue_w)
-    .bind(red_u)
-    .bind(blue_u)
-    .bind(result)
+    .bind(outcome)
+    .bind(winner_seat)
     .bind(rated)
-    .execute(pool)
-    .await
-    .map(|_| ())
+    .fetch_one(&mut *tx)
+    .await?;
+    for (seat, (warrior, user)) in [seat0, seat1].into_iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO match_participants (match_id, seat, user_id, warrior_id, rated) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(id)
+        .bind(seat as i16)
+        .bind(user)
+        .bind(warrior)
+        .bind(rated)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
 }
 
 fn keys(v: &Value) -> Vec<&str> {
@@ -131,12 +150,12 @@ async fn seed_alice_history(pool: &PgPool, alice: Uuid, bob: Uuid, carol: Uuid) 
     let a2 = insert_warrior(pool, alice, "Newer", 0).await;
     let b = insert_warrior(pool, bob, "Bob W", 0).await;
     let c = insert_warrior(pool, carol, "Carol W", 0).await;
-    insert_match(pool, (a1, alice), (b, bob), "red_win").await;
-    insert_match(pool, (b, bob), (a2, alice), "blue_win").await;
-    insert_match(pool, (a1, alice), (b, bob), "blue_win").await;
+    insert_match(pool, (a1, alice), (b, bob), "seat0_win").await;
+    insert_match(pool, (b, bob), (a2, alice), "seat1_win").await;
+    insert_match(pool, (a1, alice), (b, bob), "seat1_win").await;
     insert_match(pool, (b, bob), (a1, alice), "tie").await;
     insert_match(pool, (a2, alice), (b, bob), "all_dead").await;
-    insert_match(pool, (b, bob), (c, carol), "red_win").await;
+    insert_match(pool, (b, bob), (c, carol), "seat0_win").await;
     (a1, a2)
 }
 
@@ -193,7 +212,7 @@ async fn own_profile_ignores_unrated_matches(pool: PgPool) {
     let (carol, _) = register(&router, "carol").await;
     let (a1, _) = seed_alice_history(&pool, alice, bob, carol).await;
     let b = insert_warrior(&pool, bob, "Bob unrated", 0).await;
-    for result in ["red_win", "blue_win", "tie"] {
+    for result in ["seat0_win", "seat1_win", "tie"] {
         try_insert_match(&pool, (a1, alice), (b, bob), result, false)
             .await
             .unwrap();
@@ -210,14 +229,14 @@ async fn own_profile_ignores_unrated_matches(pool: PgPool) {
 async fn self_match_via_api_is_unrated_and_not_counted(pool: PgPool) {
     let router = app(pool.clone());
     let (alice, cookies) = register(&router, "alice").await;
-    let red = insert_warrior(&pool, alice, "Red", 0).await;
-    let blue = insert_warrior(&pool, alice, "Blue", 0).await;
+    let first = insert_warrior(&pool, alice, "First", 0).await;
+    let second = insert_warrior(&pool, alice, "Second", 0).await;
 
     let (status, json) = send(
         &router,
         post_json_with_cookies(
             "/api/matches",
-            &json!({"red_warrior_id": red, "blue_warrior_id": blue}),
+            &json!({"warrior_ids": [first, second]}),
             &cookies,
         ),
     )
@@ -236,13 +255,16 @@ async fn db_rejects_rated_self_match(pool: PgPool) {
     let a1 = insert_warrior(&pool, alice, "One", 0).await;
     let a2 = insert_warrior(&pool, alice, "Two", 0).await;
 
-    let err = try_insert_match(&pool, (a1, alice), (a2, alice), "red_win", true)
+    let err = try_insert_match(&pool, (a1, alice), (a2, alice), "seat0_win", true)
         .await
         .unwrap_err();
     let db_err = err.as_database_error().expect("constraint violation");
-    assert_eq!(db_err.constraint(), Some("matches_self_match_unrated"));
+    assert_eq!(
+        db_err.constraint(),
+        Some("match_participants_rated_user_once")
+    );
     // The unrated form is fine.
-    try_insert_match(&pool, (a1, alice), (a2, alice), "red_win", false)
+    try_insert_match(&pool, (a1, alice), (a2, alice), "seat0_win", false)
         .await
         .unwrap();
 }

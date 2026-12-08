@@ -1,6 +1,7 @@
 use crate::auth::socket::{get_auth, require_auth};
+use crate::matches::battle::legacy_positions;
 use crate::matchmaking::queue::{JoinOutcome, QueueEntry, RedisQueue};
-use crate::matchmaking::runner::execute_and_persist_match;
+use crate::matchmaking::runner::{execute_and_persist_match, Seat};
 use crate::models::warrior::Warrior;
 use chrono::Utc;
 use core_war_engine::parse_warrior;
@@ -14,8 +15,6 @@ use uuid::Uuid;
 
 const CORE_SIZE: usize = 8000;
 const MAX_STEPS: u64 = 80_000;
-const RED_START: usize = 0;
-const BLUE_START: usize = CORE_SIZE / 2;
 // Playback rate for the client-side replay. Server runs the battle once, the
 // outcome is deterministic, and clients render locally paced from
 // `playback_start_time_ms`. Tuning knob for the live viewer UX — higher is
@@ -33,37 +32,83 @@ struct QueueJoined {
     queue_size: usize,
 }
 
+// ── Socket payloads ──────────────────────────────────────────────────
+//
+// #121 moved players to numbered seats. Each payload carries the new shape
+// (`players`, `outcome`, `winner_seat`) AND the legacy red/blue fields, for
+// one release: the frontend (Cloudflare Pages) and backend (droplet) deploy
+// independently, so an old frontend may talk to this backend for a while.
+// The legacy fields are marked below; delete them once every deployed
+// frontend reads `players`.
+
+/// A seat as announced in `match:found`.
+#[derive(Serialize, Clone)]
+struct FoundPlayer {
+    seat: usize,
+    username: String,
+    warrior_id: String,
+}
+
 #[derive(Serialize, Clone)]
 struct MatchFound {
     match_id: String,
+    players: Vec<FoundPlayer>,
+    // Legacy (pre-#121) fields.
     red_username: String,
     blue_username: String,
     red_warrior: String,
     blue_warrior: String,
 }
 
+/// A seat in the replay payload: everything a client needs to load it.
+#[derive(Serialize, Clone)]
+struct StartPlayer {
+    seat: usize,
+    username: String,
+    warrior_source: String,
+    start: usize,
+}
+
 #[derive(Serialize, Clone)]
 struct MatchStart {
     match_id: String,
+    players: Vec<StartPlayer>,
+    core_size: usize,
+    max_steps: u64,
+    steps_taken: u64,
+    /// `"win"`, `"tie"` or `"all_dead"`.
+    outcome: &'static str,
+    winner_seat: Option<usize>,
+    playback_start_time_ms: i64,
+    steps_per_sec: u32,
+    // Legacy (pre-#121) fields.
     red_username: String,
     blue_username: String,
     red_warrior_source: String,
     blue_warrior_source: String,
-    core_size: usize,
-    max_steps: u64,
     red_start: usize,
     blue_start: usize,
-    steps_taken: u64,
-    result: String,
-    playback_start_time_ms: i64,
-    steps_per_sec: u32,
+    result: &'static str,
+}
+
+/// A seat in `match:result`, with its rating movement.
+#[derive(Serialize, Clone)]
+struct ResultPlayer {
+    seat: usize,
+    username: String,
+    rating_before: i32,
+    rating_after: i32,
 }
 
 #[derive(Serialize, Clone)]
 struct MatchResultEvent {
     match_id: String,
-    result: String,
+    players: Vec<ResultPlayer>,
     steps_taken: u64,
+    outcome: &'static str,
+    winner_seat: Option<usize>,
+    // Legacy (pre-#121) fields.
+    result: &'static str,
     red_username: String,
     blue_username: String,
 }
@@ -180,9 +225,9 @@ pub fn register_events(socket: &SocketRef, io: SocketIo, queue: RedisQueue, db: 
                         );
                         info!("user {} joined queue (position {})", user.username, pos + 1);
                     }
-                    JoinOutcome::Matched(red, blue) => {
-                        info!("match found: {} vs {}", red.username, blue.username);
-                        run_matched_battle(io, pool, red, blue).await;
+                    JoinOutcome::Matched(first, second) => {
+                        info!("match found: {} vs {}", first.username, second.username);
+                        run_matched_battle(io, pool, vec![first, second]).await;
                     }
                 }
             }
@@ -236,32 +281,21 @@ fn socket_is_live(io: &SocketIo, socket_id: &str) -> bool {
     live_socket(io, socket_id).is_some()
 }
 
-async fn run_matched_battle(io: SocketIo, db: PgPool, red: QueueEntry, blue: QueueEntry) {
-    let red_source =
+async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) {
+    let mut sources = Vec::with_capacity(players.len());
+    for (seat, p) in players.iter().enumerate() {
         match sqlx::query_scalar::<_, String>("SELECT source FROM warriors WHERE id = $1")
-            .bind(red.warrior_id)
+            .bind(p.warrior_id)
             .fetch_one(&db)
             .await
         {
-            Ok(s) => s,
+            Ok(s) => sources.push(s),
             Err(e) => {
-                error!("Failed to load red warrior: {e}");
+                error!("Failed to load warrior for seat {seat}: {e}");
                 return;
             }
-        };
-
-    let blue_source =
-        match sqlx::query_scalar::<_, String>("SELECT source FROM warriors WHERE id = $1")
-            .bind(blue.warrior_id)
-            .fetch_one(&db)
-            .await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                error!("Failed to load blue warrior: {e}");
-                return;
-            }
-        };
+        }
+    }
 
     // Picked here rather than by the INSERT so `match:found` can go out
     // before the battle runs and still carry the id the persisted row will
@@ -270,85 +304,89 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, red: QueueEntry, blue: Que
     let match_id = match_uuid.to_string();
     let room = match_room(&match_id);
 
-    // Join both participants into a dedicated room for this match. socketioxide
-    // does NOT auto-join sockets to a room named after their sid (unlike vanilla
-    // Node socket.io), so we must use explicit room names — that's the root cause
-    // of the prior `socket.to(sid).emit()` silently dropping events on the other
-    // side. Emitting via `io.to(room)` from the SocketIo instance includes all
-    // sockets currently in the room (no self-exclusion semantics).
-    let red_sid = match Sid::from_str(&red.socket_id) {
-        Ok(s) => s,
-        Err(e) => {
-            error!("invalid red socket_id {}: {e}", red.socket_id);
-            return;
+    // Join every participant into a dedicated room for this match.
+    // socketioxide does NOT auto-join sockets to a room named after their sid
+    // (unlike vanilla Node socket.io), so we must use explicit room names —
+    // that's the root cause of the prior `socket.to(sid).emit()` silently
+    // dropping events on the other side. Emitting via `io.to(room)` from the
+    // SocketIo instance includes all sockets currently in the room (no
+    // self-exclusion semantics).
+    let mut sockets = Vec::with_capacity(players.len());
+    for (seat, p) in players.iter().enumerate() {
+        let sid = match Sid::from_str(&p.socket_id) {
+            Ok(s) => s,
+            Err(e) => {
+                error!("invalid socket_id {} for seat {seat}: {e}", p.socket_id);
+                return;
+            }
+        };
+        match io.get_socket(sid) {
+            Some(s) => sockets.push(s),
+            None => {
+                warn!(
+                    "seat {seat} socket {} no longer connected; aborting match",
+                    p.socket_id
+                );
+                return;
+            }
         }
-    };
-    let blue_sid = match Sid::from_str(&blue.socket_id) {
-        Ok(s) => s,
-        Err(e) => {
-            error!("invalid blue socket_id {}: {e}", blue.socket_id);
-            return;
-        }
-    };
+    }
+    for socket in &sockets {
+        let _ = socket.join(room.clone());
+    }
 
-    let red_socket = match io.get_socket(red_sid) {
-        Some(s) => s,
-        None => {
-            warn!(
-                "red socket {} no longer connected; aborting match",
-                red.socket_id
-            );
-            return;
-        }
+    // Two seats until melee exists; the queue only ever pairs two.
+    let [first, second] = &players[..] else {
+        error!("matchmaking produced {} seats, expected 2", players.len());
+        return;
     };
-    let blue_socket = match io.get_socket(blue_sid) {
-        Some(s) => s,
-        None => {
-            warn!(
-                "blue socket {} no longer connected; aborting match",
-                blue.socket_id
-            );
-            return;
-        }
-    };
-
-    let _ = red_socket.join(room.clone());
-    let _ = blue_socket.join(room.clone());
 
     let found_event = MatchFound {
         match_id: match_id.clone(),
-        red_username: red.username.clone(),
-        blue_username: blue.username.clone(),
-        red_warrior: red.warrior_id.to_string(),
-        blue_warrior: blue.warrior_id.to_string(),
+        players: players
+            .iter()
+            .enumerate()
+            .map(|(seat, p)| FoundPlayer {
+                seat,
+                username: p.username.clone(),
+                warrior_id: p.warrior_id.to_string(),
+            })
+            .collect(),
+        red_username: first.username.clone(),
+        blue_username: second.username.clone(),
+        red_warrior: first.warrior_id.to_string(),
+        blue_warrior: second.warrior_id.to_string(),
     };
 
     let _ = io.to(room.clone()).emit("match:found", &found_event);
 
-    let outcome = match execute_and_persist_match(
-        &db,
-        match_uuid,
-        red.user_id,
-        blue.user_id,
-        red.warrior_id,
-        blue.warrior_id,
-        &red_source,
-        &blue_source,
-        CORE_SIZE,
-        MAX_STEPS,
-    )
-    .await
-    {
-        Ok(o) => o,
-        Err(e) => {
-            error!("Failed to execute+persist match: {e}");
-            return;
-        }
-    };
+    let positions = legacy_positions(CORE_SIZE);
+    let seats: Vec<Seat> = players
+        .iter()
+        .zip(&sources)
+        .map(|(p, source)| Seat {
+            user_id: p.user_id,
+            warrior_id: p.warrior_id,
+            source: source.clone(),
+        })
+        .collect();
+
+    let outcome =
+        match execute_and_persist_match(&db, match_uuid, &seats, &positions, CORE_SIZE, MAX_STEPS)
+            .await
+        {
+            Ok(o) => o,
+            Err(e) => {
+                error!("Failed to execute+persist match: {e}");
+                return;
+            }
+        };
 
     debug_assert_eq!(outcome.match_id, match_uuid);
-    let result_str = outcome.result.clone();
     let steps_taken = outcome.steps_taken as u64;
+    let outcome_str = outcome.outcome.as_str();
+    let winner_seat = outcome.outcome.winner_seat();
+    let legacy_result = outcome.outcome.legacy_result();
 
     // Emit the full replay payload. Clients use playback_start_time_ms to
     // pace the local wasm replay deterministically; match:result follows
@@ -358,41 +396,76 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, red: QueueEntry, blue: Que
     // time and fast-forward locally).
     let start_event = MatchStart {
         match_id: match_id.clone(),
-        red_username: red.username.clone(),
-        blue_username: blue.username.clone(),
-        red_warrior_source: red_source,
-        blue_warrior_source: blue_source,
+        players: players
+            .iter()
+            .zip(&sources)
+            .zip(&positions)
+            .enumerate()
+            .map(|(seat, ((p, source), &start))| StartPlayer {
+                seat,
+                username: p.username.clone(),
+                warrior_source: source.clone(),
+                start,
+            })
+            .collect(),
         core_size: CORE_SIZE,
         max_steps: MAX_STEPS,
-        red_start: RED_START,
-        blue_start: BLUE_START,
         steps_taken,
-        result: result_str.clone(),
+        outcome: outcome_str,
+        winner_seat,
         playback_start_time_ms: Utc::now().timestamp_millis(),
         steps_per_sec: STEPS_PER_SEC,
+        red_username: first.username.clone(),
+        blue_username: second.username.clone(),
+        red_warrior_source: sources[0].clone(),
+        blue_warrior_source: sources[1].clone(),
+        red_start: positions[0],
+        blue_start: positions[1],
+        result: legacy_result,
     };
 
     let _ = io.to(room.clone()).emit("match:start", &start_event);
 
     let result_event = MatchResultEvent {
         match_id: match_id.clone(),
-        result: result_str.clone(),
+        players: players
+            .iter()
+            .zip(&outcome.ratings)
+            .enumerate()
+            .map(|(seat, (p, r))| ResultPlayer {
+                seat,
+                username: p.username.clone(),
+                rating_before: r.before,
+                rating_after: r.after,
+            })
+            .collect(),
         steps_taken,
-        red_username: red.username.clone(),
-        blue_username: blue.username.clone(),
+        outcome: outcome_str,
+        winner_seat,
+        result: legacy_result,
+        red_username: first.username.clone(),
+        blue_username: second.username.clone(),
     };
 
     let _ = io.to(room).emit("match:result", &result_event);
 
+    let ratings: Vec<String> = players
+        .iter()
+        .zip(&outcome.ratings)
+        .map(|(p, r)| format!("{} {}->{}", p.username, r.before, r.after))
+        .collect();
     info!(
-        "match complete: {} vs {} -> {} ({} steps) — rating: red {}->{}, blue {}->{}",
-        red.username,
-        blue.username,
-        result_str,
+        "match complete: {} -> {}{} ({} steps) — rating: {}",
+        players
+            .iter()
+            .map(|p| p.username.as_str())
+            .collect::<Vec<_>>()
+            .join(" vs "),
+        outcome_str,
+        winner_seat
+            .map(|s| format!(" (seat {s})"))
+            .unwrap_or_default(),
         steps_taken,
-        outcome.red_rating_before,
-        outcome.red_rating_after,
-        outcome.blue_rating_before,
-        outcome.blue_rating_after,
+        ratings.join(", "),
     );
 }

@@ -22,8 +22,9 @@
 //! clean usage example for the eventual frontend and backend code.
 
 use core_war_engine::{
-    parse_warrior, MatchConfig, MatchResult, MatchState, Opcode, Placement, Preset, SetupError,
-    WarriorLoadError, MAX_WARRIORS,
+    parse_warrior, round_setup, run_round, run_rounds, MatchConfig, MatchResult, MatchState,
+    Opcode, ParsedWarrior, Placement, Preset, RoundOutcome, SetupError, WarriorLoadError,
+    MAX_WARRIORS,
 };
 
 const IMP: &str = include_str!("warriors/imp.red");
@@ -447,3 +448,47 @@ fn presets_enforce_max_length_on_canonical_warriors() {
     );
     assert_eq!(state.max_length(), Some(100));
 }
+
+// ---------------------------------------------------------------------------
+// Benchmark rounds (#199): pinned results for a fixed seed. These guard the
+// whole chain (parser, executor, placement, round seeding, scoring); if one
+// changes, saved benchmark scores and replay links change meaning.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn benchmark_results_are_pinned_for_a_fixed_seed() {
+    let p = |src| parse_warrior(src).unwrap();
+    let (imp, dwarf, mice, scanner, gate) =
+        (p(IMP), p(DWARF), p(MICE), p(SCANNER), p(GATE_BUILDER));
+    let cfg = Preset::Standard.config();
+    let run = |a: &ParsedWarrior, b: &ParsedWarrior| {
+        let r = run_rounds(&cfg, a, b, 20, 2026).unwrap();
+        (r.wins, r.ties, r.losses)
+    };
+    assert_eq!(run(&dwarf, &imp), (4, 16, 0));
+    assert_eq!(run(&imp, &dwarf), (0, 15, 5));
+    assert_eq!(run(&mice, &dwarf), (18, 2, 0));
+    assert_eq!(run(&dwarf, &scanner), (19, 0, 1));
+    assert_eq!(run(&scanner, &gate), (20, 0, 0));
+    assert_eq!(run(&gate, &imp), (0, 20, 0));
+    // Totals can survive a change that reshuffles rounds; pin the round-by-
+    // round outcomes of a non-unanimous pairing too (W = dwarf wins).
+    let per_round: String = (0..20)
+        .map(
+            |r| match run_round(&cfg, &dwarf, &imp, round_setup(2026, r)).unwrap() {
+                RoundOutcome::Win => 'W',
+                RoundOutcome::Tie => '-',
+                RoundOutcome::Loss => 'L',
+            },
+        )
+        .collect();
+    assert_eq!(per_round, PINNED_DWARF_VS_IMP);
+    // Score: 3 per win, 1 per tie.
+    assert_eq!(
+        run_rounds(&cfg, &mice, &dwarf, 20, 2026).unwrap().score(),
+        56
+    );
+}
+
+/// Round-by-round Dwarf vs Imp, seed 2026 (W = Dwarf wins, - = tie).
+const PINNED_DWARF_VS_IMP: &str = "---WWW-------------W";

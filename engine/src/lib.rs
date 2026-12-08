@@ -14,6 +14,7 @@
 //! public API lives in `wasm.rs` and is only compiled when
 //! `target_arch = "wasm32"`.
 
+pub mod bench;
 pub mod config;
 pub mod instruction;
 pub mod parser;
@@ -25,6 +26,10 @@ mod test_support;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
+pub use bench::{
+    round_setup, run_round, run_rounds, run_rounds_range, BenchError, RoundOutcome, RoundSetup,
+    RoundsResult, Side,
+};
 pub use config::{ConfigError, MatchConfig, Placement, Preset, SplitMix64};
 pub use instruction::{AddressMode, Instruction, Modifier, Opcode, Operand};
 pub use parser::{parse_warrior, ParseError, ParsedWarrior};

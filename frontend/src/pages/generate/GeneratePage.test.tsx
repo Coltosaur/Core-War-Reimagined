@@ -6,8 +6,11 @@ import { useAiEnabled } from '../../ai/useAiEnabled';
 import { useAiGenerate } from '../../ai/useAiGenerate';
 import { setApiKey } from '../../ai/settings';
 import { getWarrior, listWarriors } from '../../warriors/library';
+import { useAuth } from '../../api/useAuth';
+import { authState } from '../../test/helpers/mockAuth';
 
 vi.mock('../../ai/useAiEnabled', () => ({ useAiEnabled: vi.fn() }));
+vi.mock('../../api/useAuth', () => ({ useAuth: vi.fn() }));
 vi.mock('../../ai/useAiGenerate', async (orig) => ({
   ...(await orig<typeof import('../../ai/useAiGenerate')>()),
   useAiGenerate: vi.fn(),
@@ -46,6 +49,7 @@ beforeEach(() => {
   navigate.mockClear();
   base.start.mockClear();
   vi.mocked(useAiEnabled).mockReturnValue(true);
+  vi.mocked(useAuth).mockReturnValue(authState({ user: { user_id: 'u1', username: 'red' } }));
   vi.mocked(useAiGenerate).mockReturnValue(base);
 });
 
@@ -55,6 +59,26 @@ describe('GeneratePage', () => {
     renderPage();
     expect(screen.getByText(/isn't enabled for this account/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Generate' })).toBeNull();
+  });
+
+  it('logging out removes the generator (and with it any run)', () => {
+    setApiKey('sk-ant-k', false, 'u1');
+    const view = renderPage();
+    expect(screen.getByRole('button', { name: 'Generate' })).toBeInTheDocument();
+    vi.mocked(useAuth).mockReturnValue(authState({ user: null }));
+    vi.mocked(useAiEnabled).mockReturnValue(false);
+    view.rerender(
+      <MemoryRouter>
+        <GeneratePage />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('button', { name: 'Generate' })).toBeNull();
+  });
+
+  it("doesn't count another account's key", () => {
+    setApiKey('sk-ant-k', false, 'u2');
+    renderPage();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Add your Anthropic API key/);
   });
 
   it('asks for a key first', () => {
@@ -67,7 +91,7 @@ describe('GeneratePage', () => {
   });
 
   it('sends the request with the classics as opponents', () => {
-    setApiKey('sk-ant-k', false);
+    setApiKey('sk-ant-k', false, 'u1');
     renderPage();
     fireEvent.change(screen.getByLabelText('What should the warrior do?'), {
       target: { value: '  a paper  ' },
@@ -75,15 +99,26 @@ describe('GeneratePage', () => {
     fireEvent.change(screen.getByLabelText('Tests'), { target: { value: '99' } });
     fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
     const [sent] = base.start.mock.calls[0] as unknown as [
-      { request: string; maxTests: number; ruleset: string; opponents: { id: string }[] },
+      {
+        owner: string;
+        request: string;
+        maxTests: number;
+        ruleset: string;
+        opponents: { id: string }[];
+      },
     ];
-    expect(sent).toMatchObject({ request: 'a paper', maxTests: 10, ruleset: 'standard' });
+    expect(sent).toMatchObject({
+      owner: 'u1',
+      request: 'a paper',
+      maxTests: 10,
+      ruleset: 'standard',
+    });
     expect(sent.opponents.length).toBeGreaterThan(0);
     expect(sent.opponents.every((o) => o.id.startsWith('preset:'))).toBe(true);
   });
 
   it('shows the transcript as text and saves the best tested warrior once', () => {
-    setApiKey('sk-ant-k', false);
+    setApiKey('sk-ant-k', false, 'u1');
     vi.mocked(useAiGenerate).mockReturnValue({
       ...base,
       status: { kind: 'done' },
@@ -107,7 +142,7 @@ describe('GeneratePage', () => {
   });
 
   it('offers Stop while running', () => {
-    setApiKey('sk-ant-k', false);
+    setApiKey('sk-ant-k', false, 'u1');
     vi.mocked(useAiGenerate).mockReturnValue({
       ...base,
       status: { kind: 'running', testing: true },

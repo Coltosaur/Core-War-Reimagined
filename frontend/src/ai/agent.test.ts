@@ -125,6 +125,9 @@ describe('runAgent', () => {
     const results = (requests[2].messages as { content: Block[] }[])[4].content;
     expect(results.map((r) => r.is_error)).toEqual([true, true]);
     expect(results[0].content).toMatch(/budget is used up/);
+    // Once the budget is spent, Claude is asked for its summary, not more tests.
+    expect(requests[0]).not.toHaveProperty('tool_choice');
+    expect(requests[1]).toMatchObject({ tool_choice: { type: 'none' } });
   });
 
   it('a parse failure goes back to Claude as an error result', async () => {
@@ -153,6 +156,13 @@ describe('runAgent', () => {
     ).rejects.toBeInstanceOf(AgentError);
   });
 
+  it('running out of output tokens is an error, not a finished run', async () => {
+    const { client } = scripted([reply('max_tokens', [{ type: 'text', text: 'Let me th' }])]);
+    await expect(
+      runAgent({ client, model: 'claude-opus-5-5', brief, test: vi.fn(), onEvent: () => {} }),
+    ).rejects.toThrow(/ran out of output space/);
+  });
+
   it('never loops past the turn cap', async () => {
     const loop = Array.from({ length: 10 }, (_, i) =>
       reply('tool_use', [testCall(`t${i}`, { source: 'x' })]),
@@ -166,6 +176,8 @@ describe('runAgent', () => {
       onEvent: () => {},
     });
     expect(client.create).toHaveBeenCalledTimes(brief.maxTests + 2);
+    const last = vi.mocked(client.create).mock.calls.at(-1)![0] as { tool_choice?: unknown };
+    expect(last.tool_choice).toEqual({ type: 'none' });
   });
 });
 
@@ -206,5 +218,15 @@ describe('the API key', () => {
   it('a rejected key gets a message pointing at the settings', () => {
     const err = Anthropic.APIError.generate(401, { type: 'error' }, 'bad key', new Headers());
     expect(agentErrorMessage(err)).toMatch(/rejected your API key/);
+    const low = Anthropic.APIError.generate(
+      400,
+      {
+        type: 'error',
+        error: { type: 'invalid_request_error', message: 'Your credit balance is too low.' },
+      },
+      undefined,
+      new Headers(),
+    );
+    expect(agentErrorMessage(low)).toBe('Anthropic API error: Your credit balance is too low.');
   });
 });

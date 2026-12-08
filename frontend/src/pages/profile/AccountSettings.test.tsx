@@ -166,7 +166,10 @@ describe('<AccountSettings /> AI section (#201)', () => {
     await user.type(input, 'sk-ant-api03-secretsecret');
     await user.click(screen.getByRole('button', { name: 'Save key' }));
 
-    expect(sessionStorage.getItem('corewar.anthropicApiKey')).toBe('sk-ant-api03-secretsecret');
+    expect(JSON.parse(sessionStorage.getItem('corewar.anthropicApiKey')!)).toEqual({
+      owner: 'u1',
+      key: 'sk-ant-api03-secretsecret',
+    });
     expect(localStorage.getItem('corewar.anthropicApiKey')).toBeNull();
     expect(screen.getByText('sk-ant-…cret')).toBeInTheDocument();
     expect(screen.queryByDisplayValue(/secret/)).toBeNull();

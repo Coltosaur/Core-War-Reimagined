@@ -99,13 +99,18 @@ export async function runAgent(opts: {
   ];
   let tests = 0;
   // Every test is one turn; two more for the first message and the summary.
-  for (let turn = 0; turn < brief.maxTests + 2; turn++) {
+  const turns = brief.maxTests + 2;
+  for (let turn = 0; turn < turns; turn++) {
+    // Once the budget is spent, or on the last turn, no more tool calls:
+    // Claude has to write its summary.
+    const wrapUp = tests >= brief.maxTests || turn === turns - 1;
     const response = await client.create(
       {
         model,
         max_tokens: 16000,
         system: SYSTEM_PROMPT,
         tools: [TEST_TOOL],
+        ...(wrapUp ? { tool_choice: { type: 'none' as const } } : {}),
         thinking: { type: 'adaptive' },
         output_config: { effort: 'high' },
         cache_control: { type: 'ephemeral' },
@@ -126,6 +131,12 @@ export async function runAgent(opts: {
       throw new AgentError('Claude declined this request. Try describing the warrior differently.');
     }
     if (response.stop_reason === 'pause_turn') continue;
+    if (response.stop_reason === 'max_tokens') {
+      throw new AgentError('Claude ran out of output space before finishing. Try again.');
+    }
+    if (response.stop_reason === 'model_context_window_exceeded') {
+      throw new AgentError('The conversation got too long for the model. Try fewer tests.');
+    }
     if (response.stop_reason !== 'tool_use') return;
 
     const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
@@ -186,6 +197,14 @@ export function agentErrorMessage(e: unknown): string {
   if (e instanceof Anthropic.APIConnectionError) {
     return "Couldn't reach api.anthropic.com. Check your connection.";
   }
-  if (e instanceof Anthropic.APIError) return `Anthropic API error: ${e.message}`;
+  if (e instanceof Anthropic.APIError) {
+    if (e.status === 529 || e.status === 503) {
+      return 'Anthropic is overloaded right now. Try again in a minute.';
+    }
+    // The SDK's message is the status plus the raw JSON body; show the
+    // API's own sentence instead when there is one.
+    const inner = (e.error as { error?: { message?: unknown } } | undefined)?.error?.message;
+    return `Anthropic API error: ${typeof inner === 'string' ? inner : e.message}`;
+  }
   return e instanceof Error ? e.message : String(e);
 }

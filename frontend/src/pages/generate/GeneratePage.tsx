@@ -4,6 +4,7 @@ import controls from '../../components/controls.module.css';
 import { RULESET_CORE_SIZE, RULESET_IDS, type RulesetId } from '../battlefield/battleRules';
 import { createUserWarrior, useWarriorLibrary } from '../../warriors/library';
 import { useAiEnabled } from '../../ai/useAiEnabled';
+import { useAuth } from '../../api/useAuth';
 import { useAiGenerate } from '../../ai/useAiGenerate';
 import { getApiKey } from '../../ai/settings';
 import type { TestOutcome } from '../../ai/agent';
@@ -36,6 +37,22 @@ const nameOf = (source: string) => /^\s*;name\s+(.+)$/im.exec(source)?.[1].trim(
  */
 export default function GeneratePage() {
   const aiEnabled = useAiEnabled();
+  const owner = useAuth().user?.user_id ?? null;
+  if (aiEnabled === undefined) return <main className={styles.page} aria-busy="true" />;
+  if (!aiEnabled || !owner) {
+    return (
+      <main className={styles.page}>
+        <h1 className={styles.title}>AI generator</h1>
+        <p className={styles.hint}>AI warrior generation isn&apos;t enabled for this account.</p>
+      </main>
+    );
+  }
+  // Keyed by account and mounted only while AI is on: logging out (or in
+  // as someone else) unmounts it, which stops a run and drops its transcript.
+  return <Generator key={owner} owner={owner} />;
+}
+
+function Generator({ owner }: { owner: string }) {
   const library = useWarriorLibrary();
   const navigate = useNavigate();
   const { status, events, skipped, start, stop } = useAiGenerate();
@@ -58,22 +75,14 @@ export default function GeneratePage() {
     return top;
   }, [events]);
 
-  if (aiEnabled === undefined) return <main className={styles.page} aria-busy="true" />;
-  if (!aiEnabled) {
-    return (
-      <main className={styles.page}>
-        <h1 className={styles.title}>AI generator</h1>
-        <p className={styles.hint}>AI warrior generation isn&apos;t enabled for this account.</p>
-      </main>
-    );
-  }
-  const hasKey = getApiKey() !== null;
+  const hasKey = getApiKey(owner) !== null;
 
   const run = () => {
     if (!request.trim()) return;
     savedRef.current = null;
     setSaved(null);
     void start({
+      owner,
       request: request.trim(),
       ruleset,
       opponents: opponents.map((w) => ({ id: w.id, label: w.label, source: w.source })),

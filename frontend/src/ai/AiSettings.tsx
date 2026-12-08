@@ -12,23 +12,24 @@ import {
   setModel,
   type AiModel,
 } from './settings';
+import { useAuth } from '../api/useAuth';
 import styles from './AiSettings.module.css';
 
 /** Anthropic API key and model, for accounts with AI enabled (#201). */
 export default function AiSettings() {
-  const [stored, setStored] = useState(getApiKey);
-  const [remembered, setRemembered] = useState(isKeyRemembered);
+  const owner = useAuth().user?.user_id ?? null;
+  const [stored, setStored] = useState(() => getApiKey(owner));
+  const [remembered, setRemembered] = useState(() => isKeyRemembered(owner));
   const [draft, setDraft] = useState('');
   const [remember, setRemember] = useState(false);
   const [model, setModelState] = useState<AiModel>(getModel);
 
-  const save = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draft.trim()) return;
-    setApiKey(draft, remember);
+  const save = () => {
+    if (!draft.trim() || !owner) return;
+    setApiKey(draft, remember, owner);
     setDraft('');
-    setStored(getApiKey());
-    setRemembered(isKeyRemembered());
+    setStored(getApiKey(owner));
+    setRemembered(isKeyRemembered(owner));
   };
 
   const forget = () => {
@@ -49,7 +50,9 @@ export default function AiSettings() {
         <div className={controls.row}>
           <span>
             Key <code>{maskKey(stored)}</code>{' '}
-            {remembered ? '(remembered on this device)' : '(kept until this tab closes)'}
+            {remembered
+              ? '(remembered on this device until you log out)'
+              : '(kept for this tab until you log out)'}
           </span>
           <button
             type="button"
@@ -60,7 +63,9 @@ export default function AiSettings() {
           </button>
         </div>
       ) : (
-        <form className={styles.form} onSubmit={save} aria-label="Save API key">
+        // Not a <form>: submitting a password field makes browsers offer to
+        // save the key as this site's password, outside our storage.
+        <div className={styles.form} role="group" aria-label="Save API key">
           <label className={styles.field}>
             Anthropic API key
             <input
@@ -70,7 +75,12 @@ export default function AiSettings() {
               spellCheck={false}
               placeholder="sk-ant-…"
               value={draft}
+              data-1p-ignore
+              data-lpignore="true"
               onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') save();
+              }}
             />
           </label>
           <label className={styles.check}>
@@ -82,13 +92,14 @@ export default function AiSettings() {
             Remember on this device
           </label>
           <button
-            type="submit"
+            type="button"
             className={`${controls.button} ${controls.primary}`}
             disabled={!draft.trim()}
+            onClick={save}
           >
             Save key
           </button>
-        </form>
+        </div>
       )}
       <label className={styles.field}>
         Model

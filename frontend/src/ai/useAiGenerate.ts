@@ -16,6 +16,8 @@ import {
 import { getApiKey, getModel } from './settings';
 
 export type GenerateRequest = {
+  /** The account whose stored key is used. */
+  owner: string;
   request: string;
   ruleset: RulesetId;
   opponents: BenchmarkWarrior[];
@@ -90,7 +92,7 @@ export function useAiGenerate(
       setEvents([]);
       setSkipped([]);
 
-      const apiKey = getApiKey();
+      const apiKey = getApiKey(req.owner);
       if (!apiKey) {
         setStatus({
           kind: 'error',
@@ -165,7 +167,7 @@ export function useAiGenerate(
             if (e instanceof CancelledError) throw e;
             return { ok: false, error: `The benchmark failed: ${agentErrorMessage(e)}` };
           } finally {
-            poolCancelRef.current = null;
+            if (poolCancelRef.current === run.cancel) poolCancelRef.current = null;
             if (current()) setStatus({ kind: 'running', testing: false });
           }
         };

@@ -57,6 +57,7 @@ function scripted(replies: unknown[]) {
 
 const opp = (id: string) => ({ id, label: id, source: `MOV 0, 1 ; ${id}` });
 const req = (over: Partial<GenerateRequest> = {}): GenerateRequest => ({
+  owner: 'u1',
   request: 'a bomber',
   ruleset: 'tiny',
   opponents: [opp('Imp'), opp('Dwarf')],
@@ -84,8 +85,17 @@ describe('useAiGenerate', () => {
     expect(s.create).not.toHaveBeenCalled();
   });
 
+  it('never uses a key saved by another account', async () => {
+    setApiKey('sk-ant-someone-else', true, 'u2');
+    const s = scripted([]);
+    const { result } = renderHook(() => useAiGenerate(() => new FakeWorker(), s.factory));
+    await act(() => result.current.start(req()));
+    expect(result.current.status).toMatchObject({ kind: 'error' });
+    expect(s.keys).toEqual([]);
+  });
+
   it("benchmarks Claude's warrior on workers and reports the scores to it", async () => {
-    setApiKey('sk-ant-k', false);
+    setApiKey('sk-ant-k', false, 'u1');
     const s = scripted([
       reply('tool_use', [
         { type: 'tool_use', id: 't', name: 'test_warrior', input: { source: ';name B\nJMP 0' } },
@@ -118,7 +128,7 @@ describe('useAiGenerate', () => {
   });
 
   it('a warrior over the length limit is reported without running the benchmark', async () => {
-    setApiKey('sk-ant-k', false);
+    setApiKey('sk-ant-k', false, 'u1');
     const { parseWarrior } = await import('core-war-engine');
     vi.mocked(parseWarrior).mockImplementation(
       (src: string) =>
@@ -140,7 +150,7 @@ describe('useAiGenerate', () => {
   });
 
   it('Stop during a test cancels the workers and ends quietly', async () => {
-    setApiKey('sk-ant-k', false);
+    setApiKey('sk-ant-k', false, 'u1');
     FakeWorker.hang = true;
     const s = scripted([
       reply('tool_use', [
@@ -161,7 +171,7 @@ describe('useAiGenerate', () => {
   });
 
   it('shows API failures as a readable error', async () => {
-    setApiKey('sk-ant-k', false);
+    setApiKey('sk-ant-k', false, 'u1');
     const s = scripted([]);
     s.create.mockRejectedValueOnce(new Error('boom'));
     const { result } = renderHook(() => useAiGenerate(() => new FakeWorker(), s.factory));

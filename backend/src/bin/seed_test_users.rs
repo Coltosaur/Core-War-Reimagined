@@ -48,7 +48,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&database_url)
         .await?;
 
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    // Dev-only: seeding a fresh DB is easier if it migrates too.
+    core_war_backend::db::MIGRATOR.run(&pool).await?;
 
     let password_hash = hash_password(&password).map_err(|e| format!("hashing failed: {e:?}"))?;
 

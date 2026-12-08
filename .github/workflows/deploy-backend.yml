@@ -124,6 +124,9 @@ jobs:
     environment: production
     permissions:
       contents: read
+    # A hung step (e.g. postgres never healthy) fails the deploy instead of
+    # holding the concurrency group for GitHub's 6h default.
+    timeout-minutes: 20
     concurrency:
       group: deploy-backend
       cancel-in-progress: false
@@ -193,9 +196,49 @@ jobs:
           echo "==> Pulling backend image"
           ./compose.sh pull backend
 
-          # Record the tag before anything restarts, so a manual
-          # ./compose.sh on the droplet runs what is deployed even if a
-          # later step fails. docker-compose.prod.yml has no fallback tag.
+          # Lists the services whose container lacks its service-name alias
+          # on the app network (all services, or the ones named). See the
+          # repair step below for why this happens.
+          missing_aliases() {
+              local svc id aliases missing=()
+              for svc in ${@:-$(./compose.sh config --services)}; do
+                  id=$(./compose.sh ps -aq "$svc")
+                  aliases=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{join .Aliases " "}} {{end}}' $id 2>/dev/null || true)
+                  [[ " $aliases " == *" $svc "* ]] || missing+=("$svc")
+              done
+              echo "${missing[*]}"
+          }
+
+          # Migrations are their own step (#77), run from the image being
+          # deployed, before its server starts. The server refuses to start
+          # against a schema that is behind, so a skipped or failed
+          # migration can't serve traffic half-working. A failed migration
+          # rolls back (each one runs in a transaction) and stops the
+          # deploy here, with the previous backend still serving: that
+          # works because migrations are additive (expand first, contract
+          # in a later release; see deploy/README.md).
+          echo "==> Running migrations"
+          ./compose.sh up -d --wait --wait-timeout 120 postgres
+          # The migrator reaches postgres by its alias; restore it first if a
+          # network change dropped it (the #178 failure mode).
+          if [[ -n "$(missing_aliases postgres)" ]]; then
+              echo "==> postgres has no network alias. Recreating it"
+              ./compose.sh up -d --wait --wait-timeout 120 --force-recreate postgres
+          fi
+          # </dev/null: this script arrives on bash's stdin, and `compose run`
+          # attaches stdin by default. Without it, the migrator swallows the
+          # rest of the script and the deploy "succeeds" without ever
+          # starting the new backend.
+          if ! ./compose.sh run --rm --no-deps -T backend core-war-migrate </dev/null; then
+              echo "ERROR: migrations failed; the previous backend is still running" >&2
+              exit 1
+          fi
+
+          # Recorded only once the schema can serve this image: from here
+          # on, a manual ./compose.sh on the droplet runs what is deployed
+          # even if a later step fails (docker-compose.prod.yml has no
+          # fallback tag). Written before the migration, a failure would
+          # leave it naming an image the database refuses.
           printf '%s\n' "$BACKEND_IMAGE_TAG" > .backend-image-tag
 
           echo "==> Restarting stack"
@@ -221,15 +264,6 @@ jobs:
           # network too (what fixed #178's outage by hand). No retries of
           # the same step: both are deterministic, so a repeat changes
           # nothing.
-          missing_aliases() {
-              local svc id aliases missing=()
-              for svc in $(./compose.sh config --services); do
-                  id=$(./compose.sh ps -aq "$svc")
-                  aliases=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{join .Aliases " "}} {{end}}' $id 2>/dev/null || true)
-                  [[ " $aliases " == *" $svc "* ]] || missing+=("$svc")
-              done
-              echo "${missing[*]}"
-          }
           missing=$(missing_aliases)
           if [[ -n "$missing" ]]; then
               echo "==> No network alias for: $missing. Recreating all containers"

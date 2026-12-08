@@ -103,7 +103,8 @@ npm run dev
 # pick up the new wasm output (the file: dep is a copy, not a live symlink).
 
 # 4. Backend API (from backend/) — axum on http://localhost:3001
-cargo run
+cargo run --bin core-war-migrate   # after any change to backend/migrations/ (#77)
+cargo run                          # refuses to start if the schema is behind
 # or with auto-reload (requires cargo-watch — installed globally):
 cargo watch -x run
 ```

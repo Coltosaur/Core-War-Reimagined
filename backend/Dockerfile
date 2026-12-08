@@ -14,7 +14,7 @@ COPY engine engine
 COPY backend backend
 
 WORKDIR /app/backend
-RUN cargo build --release --bin core-war-backend
+RUN cargo build --release --bin core-war-backend --bin core-war-migrate
 
 
 FROM debian:bookworm-slim AS runtime
@@ -26,6 +26,8 @@ RUN apt-get update \
 RUN groupadd --system app && useradd --system --gid app --create-home --shell /bin/bash app
 
 COPY --from=builder /app/backend/target/release/core-war-backend /usr/local/bin/core-war-backend
+# One-shot schema migrator, run by the deploy before the server starts (#77).
+COPY --from=builder /app/backend/target/release/core-war-migrate /usr/local/bin/core-war-migrate
 
 USER app
 WORKDIR /home/app

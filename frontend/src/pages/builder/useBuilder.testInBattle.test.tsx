@@ -142,3 +142,21 @@ describe('handleBenchmark', () => {
     expect(result.current.dirty).toBe(true);
   });
 });
+
+describe('handleEvolve', () => {
+  it('saves edits, then opens Evolve starting from the warrior', async () => {
+    setServerOwner('u1');
+    vi.mocked(api.createWarrior).mockResolvedValue(sw('s5', 'Evo', 'MOV.I $0, $1'));
+    await createServerWarrior('Evo', 'MOV.I $0, $1');
+    const { result } = renderHook(() => useBuilder(), { wrapper });
+    act(() => result.current.handleSelect('server:s5'));
+    await waitFor(() => expect(result.current.source).toBe('MOV.I $0, $1'));
+    act(() => result.current.handleSourceChange('DAT #0, #0'));
+    vi.mocked(api.updateWarrior).mockResolvedValue(sw('s5', 'Evo', 'DAT #0, #0'));
+    await act(async () => {
+      await result.current.handleEvolve();
+    });
+    expect(api.updateWarrior).toHaveBeenCalledWith('s5', { name: 'Evo', source: 'DAT #0, #0' });
+    expect(navigate).toHaveBeenCalledWith('/evolve?from=server%3As5');
+  });
+});

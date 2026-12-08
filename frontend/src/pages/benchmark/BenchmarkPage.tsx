@@ -91,7 +91,8 @@ export default function BenchmarkPage() {
       <h1 className={styles.title}>Benchmark</h1>
       <p className={styles.hint}>
         Play one warrior against many opponents over many rounds, each round at a different seeded
-        placement. Scoring is 3 per win and 1 per tie.
+        placement. Scoring is 3 per win and 1 per tie. To breed a warrior that scores well against a
+        set of opponents, try <Link to="/evolve">Evolve</Link>.
       </p>
 
       <div className={controls.row}>

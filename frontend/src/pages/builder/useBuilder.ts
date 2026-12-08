@@ -321,6 +321,11 @@ start   MOV.I  $0, $1
     if (targetId !== null) navigate(`/benchmark?warrior=${encodeURIComponent(targetId)}`);
   };
 
+  const handleEvolve = async () => {
+    const targetId = await saveForElsewhere();
+    if (targetId !== null) navigate(`/evolve?from=${encodeURIComponent(targetId)}`);
+  };
+
   const handleLabelChange = (value: string) => {
     setLabel(value);
     setDirty(true);
@@ -354,6 +359,7 @@ start   MOV.I  $0, $1
     handleImport,
     handleTestInBattle,
     handleBenchmark,
+    handleEvolve,
     handleLabelChange,
     handleSourceChange,
   };

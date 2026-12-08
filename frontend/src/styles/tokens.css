@@ -36,6 +36,13 @@
   --necrotic-glow: rgba(184, 255, 90, 0.28);
   --violet: #b8acf6;
 
+  /* Chart series (Evolve, #200). Validated as a pair against --surface with
+     the dataviz palette checker: OKLCH L in the dark band 0.48-0.70, chroma,
+     3:1 contrast, colour-blind separation (deutan dE 28.6). --necrotic-dim
+     and --violet sit above the band, too bright for a 2px line. */
+  --chart-best: #74b038;
+  --chart-mean: #8c78f0;
+
   /* Type — one family throughout; the all-monospace look is the identity. */
   --font-mono: 'JetBrains Mono', ui-monospace, 'Fira Code', monospace;
   --font-body: var(--font-mono);

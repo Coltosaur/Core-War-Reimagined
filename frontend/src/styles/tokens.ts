@@ -21,6 +21,8 @@ export const colors = {
   necrotic: '#b8ff5a',
   necroticDim: '#7fbf3f',
   violet: '#b8acf6',
+  chartBest: '#74b038',
+  chartMean: '#8c78f0',
 } as const;
 
 /**

@@ -26,6 +26,8 @@ const LobbyPage = React.lazy(() => import('./pages/LobbyPage'));
 // eslint-disable-next-line react-refresh/only-export-components
 const BenchmarkPage = React.lazy(() => import('./pages/benchmark/BenchmarkPage'));
 // eslint-disable-next-line react-refresh/only-export-components
+const EvolvePage = React.lazy(() => import('./pages/evolve/EvolvePage'));
+// eslint-disable-next-line react-refresh/only-export-components
 const MatchViewerPage = React.lazy(() => import('./pages/match/MatchViewerPage'));
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
@@ -48,6 +50,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               element={
                 <Suspense>
                   <BenchmarkPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/evolve"
+              element={
+                <Suspense>
+                  <EvolvePage />
                 </Suspense>
               }
             />

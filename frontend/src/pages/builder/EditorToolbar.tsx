@@ -13,6 +13,7 @@ type Props = {
   onDelete: () => void;
   onTestInBattle: () => void;
   onBenchmark: () => void;
+  onEvolve: () => void;
   onImport: (name: string, source: string) => void;
   source: string;
 };
@@ -37,6 +38,7 @@ export default function EditorToolbar({
   onDelete,
   onTestInBattle,
   onBenchmark,
+  onEvolve,
   onImport,
   source,
 }: Props) {
@@ -107,6 +109,9 @@ export default function EditorToolbar({
       </button>
       <button type="button" className={button} onClick={onBenchmark} disabled={!selected}>
         Benchmark &rarr;
+      </button>
+      <button type="button" className={button} onClick={onEvolve} disabled={!selected}>
+        Evolve &rarr;
       </button>
     </div>
   );

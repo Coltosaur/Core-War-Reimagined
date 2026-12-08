@@ -473,9 +473,10 @@ pub fn run_rounds(
     a: &WasmParsedWarrior,
     b: &WasmParsedWarrior,
     seed: f64,
-    start: u32,
-    count: u32,
+    start: f64,
+    count: f64,
 ) -> Result<Vec<u32>, JsValue> {
+    let (start, count) = (js_round(start, "start")?, js_round(count, "count")?);
     let r = bench::run_rounds_range(
         &config.inner,
         &a.inner,
@@ -491,12 +492,26 @@ pub fn run_rounds(
 /// The placement seed of round `round` in a run with base `seed`, to replay
 /// that round on the Battle page (with `MatchConfig.setRandomPlacement`).
 #[wasm_bindgen(js_name = "roundSeed")]
-pub fn round_seed(seed: f64, round: u32) -> Result<f64, JsValue> {
-    Ok(bench::round_setup(js_seed(seed)?, round).seed as f64)
+pub fn round_seed(seed: f64, round: f64) -> Result<f64, JsValue> {
+    Ok(bench::round_setup(js_seed(seed)?, js_round(round, "round")?).seed as f64)
 }
 
 /// Whether `a` moves first (seat 0) in round `round`; otherwise `b` does.
 #[wasm_bindgen(js_name = "roundAFirst")]
-pub fn round_a_first(round: u32) -> bool {
-    bench::round_setup(0, round).a_first
+pub fn round_a_first(round: f64) -> Result<bool, JsValue> {
+    Ok(bench::round_setup(0, js_round(round, "round")?).a_first)
+}
+
+/// A round index or count from JS. Taken as `f64` and checked, because
+/// wasm-bindgen's `u32` conversion wraps: a stray `-1` would become 4
+/// billion rounds.
+fn js_round(v: f64, what: &str) -> Result<u32, JsValue> {
+    if v.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&v) {
+        Ok(v as u32)
+    } else {
+        Err(JsValue::from_str(&format!(
+            "{what} must be an integer between 0 and {}",
+            u32::MAX
+        )))
+    }
 }

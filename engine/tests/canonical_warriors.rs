@@ -22,8 +22,9 @@
 //! clean usage example for the eventual frontend and backend code.
 
 use core_war_engine::{
-    parse_warrior, run_rounds, MatchConfig, MatchResult, MatchState, Opcode, ParsedWarrior,
-    Placement, Preset, SetupError, WarriorLoadError, MAX_WARRIORS,
+    parse_warrior, round_setup, run_round, run_rounds, MatchConfig, MatchResult, MatchState,
+    Opcode, ParsedWarrior, Placement, Preset, RoundOutcome, SetupError, WarriorLoadError,
+    MAX_WARRIORS,
 };
 
 const IMP: &str = include_str!("warriors/imp.red");
@@ -470,9 +471,24 @@ fn benchmark_results_are_pinned_for_a_fixed_seed() {
     assert_eq!(run(&dwarf, &scanner), (19, 0, 1));
     assert_eq!(run(&scanner, &gate), (20, 0, 0));
     assert_eq!(run(&gate, &imp), (0, 20, 0));
+    // Totals can survive a change that reshuffles rounds; pin the round-by-
+    // round outcomes of a non-unanimous pairing too (W = dwarf wins).
+    let per_round: String = (0..20)
+        .map(
+            |r| match run_round(&cfg, &dwarf, &imp, round_setup(2026, r)).unwrap() {
+                RoundOutcome::Win => 'W',
+                RoundOutcome::Tie => '-',
+                RoundOutcome::Loss => 'L',
+            },
+        )
+        .collect();
+    assert_eq!(per_round, PINNED_DWARF_VS_IMP);
     // Score: 3 per win, 1 per tie.
     assert_eq!(
         run_rounds(&cfg, &mice, &dwarf, 20, 2026).unwrap().score(),
         56
     );
 }
+
+/// Round-by-round Dwarf vs Imp, seed 2026 (W = Dwarf wins, - = tie).
+const PINNED_DWARF_VS_IMP: &str = "---WWW-------------W";

@@ -27,7 +27,8 @@ mod test_support;
 pub mod wasm;
 
 pub use bench::{
-    round_setup, run_round, run_rounds, run_rounds_range, RoundOutcome, RoundSetup, RoundsResult,
+    round_setup, run_round, run_rounds, run_rounds_range, BenchError, RoundOutcome, RoundSetup,
+    RoundsResult, Side,
 };
 pub use config::{ConfigError, MatchConfig, Placement, Preset, SplitMix64};
 pub use instruction::{AddressMode, Instruction, Modifier, Opcode, Operand};

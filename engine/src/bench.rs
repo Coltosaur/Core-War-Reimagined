@@ -10,9 +10,10 @@
 //! ([`run_rounds_range`]) and the pieces add up to exactly the whole, and
 //! any single round can be replayed on the Battle page ([`round_setup`]).
 
-use crate::config::{MatchConfig, Placement, SplitMix64};
+use crate::config::{ConfigError, MatchConfig, Placement};
 use crate::parser::ParsedWarrior;
-use crate::vm::{MatchResult, MatchState, SetupError};
+use crate::vm::{MatchResult, MatchState, SetupError, WarriorLoadError};
+use std::fmt;
 
 /// Largest seed a JS `number` holds exactly (2^53 - 1). Round seeds stay
 /// within it so the Battle page can replay any round.
@@ -32,17 +33,63 @@ pub struct RoundSetup {
 /// masked to [`MAX_JS_SAFE_SEED`]. The first mover alternates (even rounds
 /// `a`, odd rounds `b`) so neither warrior keeps the first-move edge.
 /// Never change this: saved benchmark links replay rounds by it.
+///
+/// O(1): SplitMix64's state after `n` steps is `seed + n * GAMMA`, so the
+/// `round`-th output is one mix of that (a test checks it against the
+/// `SplitMix64` stream).
 pub fn round_setup(seed: u64, round: u32) -> RoundSetup {
-    let mut rng = SplitMix64::new(seed);
-    let mut s = 0;
-    for _ in 0..=round {
-        s = rng.next_u64();
-    }
+    const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut z = seed.wrapping_add((u64::from(round) + 1).wrapping_mul(GAMMA));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
     RoundSetup {
-        seed: s & MAX_JS_SAFE_SEED,
+        seed: z & MAX_JS_SAFE_SEED,
         a_first: round.is_multiple_of(2),
     }
 }
+
+/// Which warrior of a benchmark pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The warrior being benchmarked.
+    A,
+    /// Its opponent.
+    B,
+}
+
+/// Why a benchmark couldn't run. Warriors are named by side, never by seat:
+/// seats alternate between rounds, so a seat number would blame a
+/// different warrior depending on which round hit the problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BenchError {
+    Config(ConfigError),
+    Warrior {
+        side: Side,
+        error: WarriorLoadError,
+    },
+    /// `start + count` runs past the last addressable round.
+    TooManyRounds,
+}
+
+impl fmt::Display for BenchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(e) => write!(f, "{e}"),
+            Self::Warrior {
+                side: Side::A,
+                error,
+            } => write!(f, "the warrior: {error}"),
+            Self::Warrior {
+                side: Side::B,
+                error,
+            } => write!(f, "the opponent: {error}"),
+            Self::TooManyRounds => write!(f, "round range is too large"),
+        }
+    }
+}
+
+impl std::error::Error for BenchError {}
 
 /// Wins, ties and losses from `a`'s side.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -88,12 +135,22 @@ pub fn run_round(
     a: &ParsedWarrior,
     b: &ParsedWarrior,
     setup: RoundSetup,
-) -> Result<RoundOutcome, SetupError> {
+) -> Result<RoundOutcome, BenchError> {
     let config = config
         .clone()
         .with_placement(Placement::Random { seed: setup.seed });
     let order = if setup.a_first { [a, b] } else { [b, a] };
-    let (mut m, _) = MatchState::setup(&config, &order)?;
+    let (mut m, _) = MatchState::setup(&config, &order).map_err(|e| match e {
+        SetupError::Config(c) => BenchError::Config(c),
+        SetupError::Load { warrior, error } => BenchError::Warrior {
+            side: if (warrior == 0) == setup.a_first {
+                Side::A
+            } else {
+                Side::B
+            },
+            error,
+        },
+    })?;
     // Stop as soon as the result is decided: step() would otherwise keep
     // running the survivor to the step limit (#87).
     while m.step() {
@@ -105,7 +162,9 @@ pub fn run_round(
     Ok(match m.result() {
         MatchResult::Victory { winner_id } if winner_id == a_seat => RoundOutcome::Win,
         MatchResult::Victory { .. } => RoundOutcome::Loss,
-        MatchResult::Tie | MatchResult::AllDead | MatchResult::Ongoing => RoundOutcome::Tie,
+        MatchResult::Tie | MatchResult::AllDead => RoundOutcome::Tie,
+        // step() only stops at the step limit (Tie) or with everyone dead.
+        MatchResult::Ongoing => unreachable!("round loop exited while Ongoing"),
     })
 }
 
@@ -117,9 +176,10 @@ pub fn run_rounds_range(
     seed: u64,
     start: u32,
     count: u32,
-) -> Result<RoundsResult, SetupError> {
+) -> Result<RoundsResult, BenchError> {
+    let end = start.checked_add(count).ok_or(BenchError::TooManyRounds)?;
     let mut result = RoundsResult::default();
-    for round in start..start.saturating_add(count) {
+    for round in start..end {
         match run_round(config, a, b, round_setup(seed, round))? {
             RoundOutcome::Win => result.wins += 1,
             RoundOutcome::Tie => result.ties += 1,
@@ -136,14 +196,14 @@ pub fn run_rounds(
     b: &ParsedWarrior,
     rounds: u32,
     seed: u64,
-) -> Result<RoundsResult, SetupError> {
+) -> Result<RoundsResult, BenchError> {
     run_rounds_range(config, a, b, seed, 0, rounds)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Preset;
+    use crate::config::{Preset, SplitMix64};
     use crate::parser::parse_warrior;
 
     const IMP: &str = "MOV.I $0, $1";
@@ -175,6 +235,31 @@ mod tests {
         assert_eq!(
             first,
             [6529064058449557, 4471935826587907, 5180173260398418]
+        );
+    }
+
+    #[test]
+    fn closed_form_matches_the_splitmix_stream() {
+        for seed in [0, 1, 42, 2026, u64::MAX] {
+            let mut rng = SplitMix64::new(seed);
+            for round in 0..1000 {
+                assert_eq!(
+                    round_setup(seed, round).seed,
+                    rng.next_u64() & MAX_JS_SAFE_SEED,
+                    "seed {seed} round {round}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_huge_round_index_is_cheap_and_overflow_is_an_error() {
+        // O(1): this would take billions of steps with a stepped stream.
+        let _ = round_setup(1, u32::MAX);
+        let imp = w(IMP);
+        assert_eq!(
+            run_rounds_range(&Preset::Tiny.config(), &imp, &imp, 1, u32::MAX - 1, 10),
+            Err(BenchError::TooManyRounds)
         );
     }
 
@@ -242,9 +327,23 @@ mod tests {
     }
 
     #[test]
-    fn a_too_long_warrior_is_refused() {
+    fn a_too_long_warrior_is_blamed_by_side_whichever_round_fails() {
         let long = w(&"DAT #0, #0\n".repeat(6));
         let imp = w(IMP);
-        assert!(run_rounds(&Preset::Nano.config(), &long, &imp, 1, 0).is_err());
+        let cfg = Preset::Nano.config();
+        // Even and odd starting rounds put `long` in different seats; the
+        // error must name the same side either way.
+        for start in [0, 1] {
+            match run_rounds_range(&cfg, &long, &imp, 0, start, 1) {
+                Err(BenchError::Warrior { side: Side::A, .. }) => {}
+                other => panic!("start {start}: expected side A, got {other:?}"),
+            }
+            match run_rounds_range(&cfg, &imp, &long, 0, start, 1) {
+                Err(BenchError::Warrior { side: Side::B, .. }) => {}
+                other => panic!("start {start}: expected side B, got {other:?}"),
+            }
+        }
+        let msg = run_rounds(&cfg, &imp, &long, 1, 0).unwrap_err().to_string();
+        assert!(msg.starts_with("the opponent:"), "{msg}");
     }
 }

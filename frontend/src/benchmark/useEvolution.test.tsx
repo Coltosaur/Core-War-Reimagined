@@ -86,6 +86,17 @@ describe('useEvolution', () => {
     expect([...perSource.values()].every((n) => n === 2)).toBe(true);
   });
 
+  it('the champion is the warrior that earned the score, even when breeding reorders', async () => {
+    // Fitness = number of "'" (see FakeWorker). Breeding reorders, as the
+    // engine does (elites first), and improves nothing, so generation 0's
+    // champion is kept and must be the source that scored it.
+    vi.mocked(evolveInitial).mockReturnValueOnce(['A', "B'", "C''", 'D']);
+    vi.mocked(evolveNext).mockImplementationOnce((_c, s: string[]) => [s[1], s[2], s[0], s[3]]);
+    const { result } = renderHook(() => useEvolution(() => new FakeWorker()));
+    await act(() => result.current.start(req({ population: 4, generations: 2 })));
+    expect(result.current.champion).toMatchObject({ source: "C''", generation: 0 });
+  });
+
   it('starts from a warrior when given one', async () => {
     const { result } = renderHook(() => useEvolution(() => new FakeWorker()));
     await act(() =>

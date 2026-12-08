@@ -72,7 +72,11 @@ describe('EvolvePage', () => {
     vi.mocked(useEvolution).mockReturnValue({
       ...base,
       status: { kind: 'done' },
-      champion: { source: ';redcode-94\n        MOV.I $0, $1\n', fitness: 0.5, generation: 3 },
+      champion: {
+        source: ';redcode-94\n;name Dwarf\n;author A. K. Dewdney\n        MOV.I $0, $1\n',
+        fitness: 0.5,
+        generation: 3,
+      },
     });
     renderAt('/evolve');
     expect(
@@ -86,6 +90,10 @@ describe('EvolvePage', () => {
     const saved = getWarrior(id)!;
     expect(saved.label).toMatch(/^Evolved /);
     expect(saved.source).toMatch(new RegExp(`^;redcode-94\\n;name ${saved.label}\\n`));
+    expect(saved.source).not.toMatch(/Dewdney|;name Dwarf/);
+    // A second click reuses the saved copy.
+    fireEvent.click(screen.getByRole('button', { name: 'Benchmark →' }));
+    expect(listWarriors()).toHaveLength(before + 1);
     expect(screen.getByRole('button', { name: 'Saved' })).toBeInTheDocument();
   });
 

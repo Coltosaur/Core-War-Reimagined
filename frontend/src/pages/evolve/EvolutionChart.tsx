@@ -48,7 +48,9 @@ export default function EvolutionChart({ history }: { history: GenerationStats[]
     bestY = mid - 7;
     meanY = mid + 7;
   }
-  const shown = hover === null ? null : history[hover];
+  // Clamped: a new run can shrink the history under a held index.
+  const at = hover === null ? null : Math.min(hover, history.length - 1);
+  const shown = at === null ? null : history[at];
 
   const pick = (clientX: number, rect: DOMRect) => {
     const sx = ((clientX - rect.left) / rect.width) * W;
@@ -69,8 +71,9 @@ export default function EvolutionChart({ history }: { history: GenerationStats[]
         onPointerLeave={() => setHover(null)}
         onBlur={() => setHover(null)}
         onKeyDown={(e) => {
-          if (e.key === 'ArrowLeft') setHover((h) => Math.max(0, (h ?? n - 1) - 1));
-          if (e.key === 'ArrowRight') setHover((h) => Math.min(n - 1, (h ?? -1) + 1));
+          if (e.key === 'ArrowLeft') setHover((h) => Math.max(0, Math.min(h ?? n, n) - 1));
+          if (e.key === 'ArrowRight')
+            setHover((h) => Math.min(n - 1, Math.min(h ?? -1, n - 1) + 1));
         }}
       >
         {[0, 0.25, 0.5, 0.75, 1].map((v) => (
@@ -84,9 +87,11 @@ export default function EvolutionChart({ history }: { history: GenerationStats[]
         <text className={styles.tick} x={PAD.left} y={H - 8}>
           gen 1
         </text>
-        <text className={styles.tick} x={W - PAD.right} y={H - 8} textAnchor="end">
-          gen {n}
-        </text>
+        {n > 1 && (
+          <text className={styles.tick} x={W - PAD.right} y={H - 8} textAnchor="end">
+            gen {n}
+          </text>
+        )}
         <path className={styles.mean} d={line('mean')} />
         <path className={styles.best} d={line('best')} />
         <text className={styles.endLabel} x={x(n - 1) + 6} y={bestY + 4}>
@@ -95,17 +100,17 @@ export default function EvolutionChart({ history }: { history: GenerationStats[]
         <text className={styles.endLabel} x={x(n - 1) + 6} y={meanY + 4}>
           mean
         </text>
-        {shown && hover !== null && (
+        {shown && at !== null && (
           <g pointerEvents="none">
             <line
               className={styles.crosshair}
-              x1={x(hover)}
-              x2={x(hover)}
+              x1={x(at)}
+              x2={x(at)}
               y1={PAD.top}
               y2={H - PAD.bottom}
             />
-            <circle className={styles.bestDot} cx={x(hover)} cy={y(shown.best)} r={4} />
-            <circle className={styles.meanDot} cx={x(hover)} cy={y(shown.mean)} r={4} />
+            <circle className={styles.bestDot} cx={x(at)} cy={y(shown.best)} r={4} />
+            <circle className={styles.meanDot} cx={x(at)} cy={y(shown.mean)} r={4} />
           </g>
         )}
       </svg>

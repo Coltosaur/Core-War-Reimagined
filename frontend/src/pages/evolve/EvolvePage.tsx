@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import alertStyles from '../../components/alert.module.css';
 import controls from '../../components/controls.module.css';
@@ -22,7 +22,8 @@ const clamp = (v: number, { min, max }: { min: number; max: number }) =>
 function named(source: string, name: string): string {
   const body = source
     .split('\n')
-    .filter((l) => !/^;name\b/i.test(l.trim()))
+    // Bred, not written: drop the parent's name and author.
+    .filter((l) => !/^;(name|author)\b/i.test(l.trim()))
     .join('\n');
   return body.startsWith(';redcode')
     ? body.replace(/^(;redcode[^\n]*\n)/, `$1;name ${name}\n`)
@@ -49,6 +50,7 @@ export default function EvolvePage() {
     () => new Set(library.filter((w) => w.isPreset).map((w) => w.id)),
   );
   const [saved, setSaved] = useState<{ source: string; id: string } | null>(null);
+  const savedRef = useRef<{ source: string; id: string } | null>(null);
   const { status, history, champion, seed, skipped, start, stop } = useEvolution();
   const busy = status.kind === 'running' || status.kind === 'preparing';
   const opponents = library.filter((w) => picked.has(w.id));
@@ -64,6 +66,7 @@ export default function EvolvePage() {
   const run = () => {
     if (opponents.length === 0) return;
     setSaved(null);
+    savedRef.current = null;
     void start({
       ruleset,
       opponents,
@@ -77,10 +80,12 @@ export default function EvolvePage() {
   /** Saves the champion once (as a local warrior) and returns its id. */
   const saveChampion = (): string | null => {
     if (!champion) return null;
-    if (saved?.source === champion.source) return saved.id;
+    // The ref, not state, so a double click can't save twice.
+    if (savedRef.current?.source === champion.source) return savedRef.current.id;
     const label = `Evolved ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`;
     const w = createUserWarrior(label, named(champion.source, label));
-    setSaved({ source: champion.source, id: w.id });
+    savedRef.current = { source: champion.source, id: w.id };
+    setSaved(savedRef.current);
     return w.id;
   };
 

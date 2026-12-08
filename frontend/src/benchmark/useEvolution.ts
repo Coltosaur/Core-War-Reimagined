@@ -48,6 +48,15 @@ export type EvolutionStatus =
  * mutation). The benchmark seed is fixed for the run, so a warrior's
  * fitness never changes and survivors aren't re-scored.
  */
+/**
+ * Breeding seeds, drawn from the run seed's stream far past any benchmark
+ * round index (rounds <= 100), so breeding and placement never share a
+ * random stream. `generation` -1 seeds the initial population.
+ */
+function breedSeed(runSeed: number, generation: number): number {
+  return roundSeed(runSeed, 1_000_001 + generation);
+}
+
 export function useEvolution(createWorker: () => WorkerLike = defaultWorker) {
   const [status, setStatus] = useState<EvolutionStatus>({ kind: 'idle' });
   const [history, setHistory] = useState<GenerationStats[]>([]);
@@ -110,7 +119,7 @@ export function useEvolution(createWorker: () => WorkerLike = defaultWorker) {
           { length: workerCount(navigator.hardwareConcurrency, req.population * opponents.length) },
           createWorker,
         );
-        let pop = evolveInitial(config, req.population, runSeed, req.from?.source);
+        let pop = evolveInitial(config, req.population, breedSeed(runSeed, -1), req.from?.source);
 
         for (let g = 0; g < req.generations; g++) {
           const unscored = [...new Set(pop.filter((s) => !fitness.has(s)))];
@@ -155,15 +164,17 @@ export function useEvolution(createWorker: () => WorkerLike = defaultWorker) {
           const best = scores[bestAt];
           const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
           setHistory((h) => [...h, { generation: g, best, mean }]);
+          // Read now: the updater may run after `pop` is reassigned below.
+          const bestSource = pop[bestAt];
           setChampion((c) =>
-            c && c.fitness >= best ? c : { source: pop[bestAt], fitness: best, generation: g },
+            c && c.fitness >= best ? c : { source: bestSource, fitness: best, generation: g },
           );
           if (g < req.generations - 1) {
             pop = evolveNext(
               config,
               pop,
               Float64Array.from(scores),
-              roundSeed(runSeed, g),
+              breedSeed(runSeed, g),
               EVOLVE_PARAMS.elite,
               EVOLVE_PARAMS.tournament,
               EVOLVE_PARAMS.mutationRate,

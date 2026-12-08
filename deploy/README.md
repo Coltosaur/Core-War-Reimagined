@@ -433,8 +433,9 @@ GitHub Actions, see section 10):
 ```
 
 The script rsyncs (skipping `.env.production` and other excluded paths),
-then runs `./compose.sh up -d --build --force-recreate` over SSH so only
-changed layers rebuild. The image is tagged `manual-<sha>` (plus `-dirty`
+then, over SSH, builds the backend image (only changed layers rebuild),
+runs the migrations (`core-war-migrate`, see 9b) and restarts with
+`./compose.sh up -d --force-recreate`. The image is tagged `manual-<sha>` (plus `-dirty`
 for uncommitted changes) and recorded in `.backend-image-tag`, so
 `./compose.sh ps` shows it. The next CI deploy replaces it.
 
@@ -698,12 +699,25 @@ server) and `core-war-migrate` (applies the migrations embedded in that
 same build). Each deploy runs, in order:
 
 1. `./compose.sh pull backend`
-2. `./compose.sh up -d --wait postgres`
-3. `./compose.sh run --rm --no-deps backend core-war-migrate`
-4. `./compose.sh up -d --remove-orphans` (the new server)
+2. `./compose.sh up -d --wait postgres` (and recreate it if its network
+   alias is missing, the #178 failure mode)
+3. `./compose.sh run --rm --no-deps -T backend core-war-migrate </dev/null`
+4. Record the tag in `.backend-image-tag`
+5. `./compose.sh up -d --remove-orphans` (the new server)
 
 If step 3 fails, the deploy stops there, the workflow fails at
-**Running migrations**, and the previous backend keeps serving. Each
+**Running migrations**, and the previous backend keeps serving.
+`.backend-image-tag` still names the previous image, so a manual
+`./compose.sh up` won't start an image the schema can't serve.
+
+Scripted runs need the `</dev/null`: the deploy script arrives on bash's
+stdin, and `compose run` reads stdin by default, so without it the
+migrator swallows the rest of the script and the deploy ends "green"
+without starting the new backend. From an interactive shell it doesn't
+matter.
+
+`core-war-migrate` tolerates a schema newer than itself (it applies what
+it lacks and ignores the rest), so it is safe to run after a 9a rollback. Each
 migration runs in a transaction, so a failed one leaves no partial
 schema behind.
 

@@ -1,7 +1,9 @@
 //! The startup schema check (#77): the server refuses to run against a
 //! schema that is behind, edited, or half-migrated.
 
-use core_war_backend::db::{verify_schema, SchemaError, MIGRATOR};
+use core_war_backend::db::{
+    deploy_migrator, verify_schema, SchemaError, MIGRATIONS_TABLE, MIGRATOR,
+};
 use sqlx::PgPool;
 
 #[sqlx::test]
@@ -12,7 +14,13 @@ async fn fully_migrated_schema_passes(pool: PgPool) {
 #[sqlx::test(migrations = false)]
 async fn empty_database_is_entirely_pending(pool: PgPool) {
     match verify_schema(&pool).await {
-        Err(SchemaError::Pending(v)) => assert_eq!(v.len(), MIGRATOR.iter().count()),
+        Err(SchemaError::Pending(v)) => assert_eq!(
+            v.len(),
+            MIGRATOR
+                .iter()
+                .filter(|m| m.migration_type.is_up_migration())
+                .count()
+        ),
         other => panic!("expected Pending, got {other:?}"),
     }
 }
@@ -70,4 +78,26 @@ async fn newer_schema_than_binary_is_allowed(pool: PgPool) {
     .await
     .unwrap();
     verify_schema(&pool).await.unwrap();
+}
+
+#[test]
+fn queries_use_the_migrators_table() {
+    // verify_schema and core-war-migrate spell the table name out; if a
+    // sqlx.toml ever renames it, this fails instead of the server never
+    // starting.
+    assert_eq!(&*MIGRATOR.table_name, MIGRATIONS_TABLE);
+}
+
+#[sqlx::test]
+async fn migrator_tolerates_a_newer_schema(pool: PgPool) {
+    // core-war-migrate after a rollback: the DB has a migration this
+    // binary doesn't know. Like the server, it must not refuse.
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (99991231000000, 'from the future', TRUE, '\\x00', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    deploy_migrator().run(&pool).await.unwrap();
 }

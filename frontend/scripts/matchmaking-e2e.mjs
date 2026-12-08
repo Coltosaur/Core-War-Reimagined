@@ -10,7 +10,7 @@
 // Prerequisites:
 //   1. docker compose up -d (postgres + redis)
 //   2. cargo run --bin seed-test-users --features dev-fixtures (in backend/) — one-time
-//   3. cargo run (in backend/) — leave running
+//   3. cargo run --bin core-war-migrate, then cargo run (in backend/) — leave running
 //
 // Usage:
 //   node frontend/scripts/matchmaking-e2e.mjs

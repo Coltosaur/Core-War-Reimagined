@@ -7,7 +7,7 @@
 //!
 //! Needs only DATABASE_URL.
 
-use core_war_backend::db::MIGRATOR;
+use core_war_backend::db::deploy_migrator;
 use sqlx::postgres::PgPoolOptions;
 
 #[tokio::main]
@@ -19,8 +19,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&url)
         .await?;
 
+    let migrator = deploy_migrator();
+
     let before: Vec<i64> = applied(&pool).await?;
-    MIGRATOR.run(&pool).await?;
+    migrator.run(&pool).await?;
     let after: Vec<i64> = applied(&pool).await?;
 
     let new: Vec<i64> = after.into_iter().filter(|v| !before.contains(v)).collect();

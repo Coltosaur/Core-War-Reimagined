@@ -93,8 +93,11 @@ printf '%s\n' "$BACKEND_IMAGE_TAG" > .backend-image-tag
 ./compose.sh build backend
 # Migrations run before the new server starts (#77); the server refuses a
 # schema that is behind.
-./compose.sh up -d --wait postgres
-./compose.sh run --rm --no-deps backend core-war-migrate
+./compose.sh up -d --wait --wait-timeout 120 postgres
+# </dev/null: this script arrives on bash's stdin, and `compose run` attaches
+# stdin by default, so without it the migrator swallows the remaining lines
+# and the new backend is never started.
+./compose.sh run --rm --no-deps -T backend core-war-migrate </dev/null
 ./compose.sh up -d --force-recreate
 ./compose.sh ps
 REMOTE

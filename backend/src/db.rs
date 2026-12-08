@@ -50,6 +50,20 @@ impl fmt::Display for SchemaError {
 
 impl std::error::Error for SchemaError {}
 
+/// The migrator `core-war-migrate` runs: the same migrations, but a database
+/// migrated past this binary (an older image after a rollback) is fine,
+/// matching [`verify_schema`]. Applies what's missing and leaves newer
+/// migrations alone instead of failing with `VersionMissing`.
+pub fn deploy_migrator() -> Migrator {
+    let mut m = sqlx::migrate!("./migrations");
+    m.set_ignore_missing(true);
+    m
+}
+
+/// Where sqlx records applied migrations. Queries must be string literals
+/// (sqlx 0.9), so the name is spelled out; a test pins it to the migrator's.
+pub const MIGRATIONS_TABLE: &str = "_sqlx_migrations";
+
 /// Fails closed unless every migration this binary embeds is applied,
 /// unedited and complete. Migrations newer than the binary are fine: that is
 /// an older backend running against an expanded schema (rollback, #187).

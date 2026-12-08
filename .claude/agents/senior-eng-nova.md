@@ -75,7 +75,7 @@ Local dev four-way (from repo root and per-subdir):
 docker compose up -d                                # 1. Postgres + Redis
 (cd engine   && wasm-pack build --target web)       # 2. Build wasm
 (cd frontend && npm install && npm run dev)         # 3. Frontend on :5173
-(cd backend  && cargo run)                          # 4. Backend on :3001
+(cd backend  && cargo run --bin core-war-migrate && cargo run)  # 4. Migrate (#77), backend on :3001
 ```
 
 Test users (dev-only): `_test_red` (Mice-Lite), `_test_blue` (Dwarf). Seed with `cargo run --bin seed-test-users --features dev-fixtures` in `backend/`. Password lives in `backend/.env` as `TEST_USER_PASSWORD`.

@@ -137,6 +137,42 @@ jobs:
       - name: Check formatting
         run: cargo fmt -- --check
 
+  mcp:
+    name: MCP server (test + clippy)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          components: clippy
+
+      - name: Cache cargo registry and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            mcp/target
+          key: mcp-${{ runner.os }}-cargo-${{ hashFiles('mcp/Cargo.lock') }}
+          restore-keys: mcp-${{ runner.os }}-cargo-
+
+      # Includes the stdio integration test, which spawns the real binary.
+      - name: Run tests
+        run: cargo test --verbose
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Check formatting
+        run: cargo fmt -- --check
+
   frontend:
     name: Frontend (lint + format + test + build)
     runs-on: ubuntu-latest

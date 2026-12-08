@@ -116,6 +116,7 @@ pub fn router(
             get(matches::handlers::list).post(matches::handlers::submit),
         )
         .route("/api/matches/:id", get(matches::handlers::get))
+        .route("/api/matches/:id/replay", get(matches::handlers::replay))
         .route("/api/profile", get(profile::handlers::me))
         .route(
             "/api/users/:username",

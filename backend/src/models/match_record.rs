@@ -8,6 +8,8 @@ pub struct MatchRow {
     pub id: Uuid,
     pub core_size: i32,
     pub max_steps: i32,
+    pub ruleset: String,
+    pub placement_seed: Option<i64>,
     pub outcome: String,
     pub winner_seat: Option<i16>,
     pub steps_taken: i32,
@@ -30,6 +32,8 @@ pub struct ParticipantRecord {
     /// before ratings were recorded per match.
     pub rating_before: Option<i32>,
     pub rating_after: Option<i32>,
+    /// Where this seat's warrior was loaded.
+    pub start_position: i32,
 }
 
 /// A match as the API returns it: the row plus its seats, in seat order.
@@ -38,6 +42,10 @@ pub struct MatchRecord {
     pub id: Uuid,
     pub core_size: i32,
     pub max_steps: i32,
+    /// Engine ruleset preset id (`"standard"`, …).
+    pub ruleset: String,
+    /// Seed for random placement; `null` = fixed placement.
+    pub placement_seed: Option<i64>,
     /// `"win"`, `"tie"` or `"all_dead"`.
     pub outcome: String,
     /// The winning seat when `outcome` is `"win"`, otherwise `null`.
@@ -55,6 +63,8 @@ impl MatchRecord {
             id: row.id,
             core_size: row.core_size,
             max_steps: row.max_steps,
+            ruleset: row.ruleset,
+            placement_seed: row.placement_seed,
             outcome: row.outcome,
             winner_seat: row.winner_seat,
             steps_taken: row.steps_taken,

@@ -1,5 +1,5 @@
 use crate::leaderboard::elo::{rating_change, tie_change};
-use crate::matches::battle::{run_battle, BattleError, Outcome};
+use crate::matches::battle::{run_battle, BattleError, Outcome, Ruleset};
 use crate::matches::store::{self, NewMatch, NewParticipant};
 use sqlx::PgPool;
 use std::fmt;
@@ -31,6 +31,10 @@ pub struct MatchOutcome {
     pub outcome: Outcome,
     pub steps_taken: i32,
     pub ratings: Vec<RatingChange>,
+    /// The ruleset the match was played under (with its seed).
+    pub ruleset: Ruleset,
+    /// Where each seat was loaded.
+    pub positions: Vec<usize>,
 }
 
 #[derive(Debug)]
@@ -85,7 +89,9 @@ fn elo_after(outcome: Outcome, before: [i32; 2]) -> [i32; 2] {
 }
 
 /// Runs a rated battle to completion and persists the outcome plus rating
-/// changes. Seat `i` loads at `positions[i]`.
+/// changes under `ruleset` (rated matches use [`Ruleset::rated`]: standard
+/// '94 with a fresh placement seed). The seed, the resolved positions and
+/// each seat's exact source are persisted, so the match replays exactly.
 ///
 /// The match row, its seats and every `users.rating` update happen inside a
 /// single Postgres transaction: either all land or none do, so a caller that
@@ -99,18 +105,16 @@ pub async fn execute_and_persist_match(
     db: &PgPool,
     match_id: Uuid,
     seats: &[Seat],
-    positions: &[usize],
-    core_size: usize,
-    max_steps: u64,
+    ruleset: Ruleset,
 ) -> Result<MatchOutcome, MatchExecuteError> {
     if seats.len() != 2 {
         return Err(MatchExecuteError::UnsupportedSeatCount(seats.len()));
     }
     let sources: Vec<String> = seats.iter().map(|s| s.source.clone()).collect();
-    let positions_owned = positions.to_vec();
+    let config = ruleset.config();
     let battle = tokio::task::spawn_blocking(move || {
         let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
-        run_battle(&refs, &positions_owned, core_size, max_steps)
+        run_battle(&refs, &config)
     })
     .await
     .map_err(|e| MatchExecuteError::Panic(e.to_string()))?
@@ -144,6 +148,8 @@ pub async fn execute_and_persist_match(
             seat,
             user_id: s.user_id,
             warrior_id: s.warrior_id,
+            start_position: battle.positions[seat],
+            warrior_source: s.source.clone(),
             rating_before: Some(before[seat]),
             rating_after: Some(after[seat]),
         })
@@ -153,8 +159,7 @@ pub async fn execute_and_persist_match(
         &mut tx,
         &NewMatch {
             id: Some(match_id),
-            core_size,
-            max_steps,
+            ruleset,
             outcome: battle.outcome,
             steps_taken: battle.steps_taken,
             rated: true,
@@ -182,6 +187,8 @@ pub async fn execute_and_persist_match(
             .zip(after)
             .map(|(&before, after)| RatingChange { before, after })
             .collect(),
+        ruleset,
+        positions: battle.positions,
     })
 }
 

@@ -29,6 +29,7 @@ fn app(pool: PgPool) -> Router {
             get(matches::handlers::list).post(matches::handlers::submit),
         )
         .route("/api/matches/:id", get(matches::handlers::get))
+        .route("/api/matches/:id/replay", get(matches::handlers::replay))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::middleware::csrf_middleware,
@@ -82,8 +83,8 @@ async fn insert_match(
     secs_ago: i32,
 ) -> Uuid {
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO matches (outcome, steps_taken, rated, created_at) \
-         VALUES ('tie', 80000, FALSE, now() - make_interval(secs => $1)) \
+        "INSERT INTO matches (ruleset, outcome, steps_taken, rated, created_at) \
+         VALUES ('standard', 'tie', 80000, FALSE, now() - make_interval(secs => $1)) \
          RETURNING id",
     )
     .bind(secs_ago as f64)
@@ -92,13 +93,15 @@ async fn insert_match(
     .unwrap();
     for (seat, (warrior, user)) in [seat0, seat1].into_iter().enumerate() {
         sqlx::query(
-            "INSERT INTO match_participants (match_id, seat, user_id, warrior_id, rated) \
-             VALUES ($1, $2, $3, $4, FALSE)",
+            "INSERT INTO match_participants \
+               (match_id, seat, user_id, warrior_id, rated, start_position) \
+             VALUES ($1, $2, $3, $4, FALSE, $5)",
         )
         .bind(id)
         .bind(seat as i16)
         .bind(user)
         .bind(warrior)
+        .bind(seat as i32 * 4000)
         .execute(pool)
         .await
         .unwrap();
@@ -125,22 +128,25 @@ fn keys(v: &Value) -> Vec<&str> {
     k
 }
 
-const MATCH_KEYS: [&str; 9] = [
+const MATCH_KEYS: [&str; 11] = [
     "core_size",
     "created_at",
     "id",
     "max_steps",
     "outcome",
     "participants",
+    "placement_seed",
     "rated",
+    "ruleset",
     "steps_taken",
     "winner_seat",
 ];
 
-const PARTICIPANT_KEYS: [&str; 6] = [
+const PARTICIPANT_KEYS: [&str; 7] = [
     "rating_after",
     "rating_before",
     "seat",
+    "start_position",
     "user_id",
     "username",
     "warrior_id",
@@ -532,4 +538,173 @@ async fn list_pagination_offsets_and_clamping(pool: PgPool) {
     // Non-numeric query params are rejected by the Query extractor.
     let (status, _) = get("?page=abc").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+// =============================================================================
+// Rulesets (#198) and replays (#176)
+// =============================================================================
+
+#[sqlx::test]
+async fn submit_defaults_to_standard_fixed(pool: PgPool) {
+    let router = app(pool.clone());
+    let (alice, cookies) = register(&router, "alice").await;
+    let w = insert_warrior(&pool, alice, DWARF).await;
+    let (status, json) = send(
+        router,
+        post_json_with_cookies("/api/matches", &submit_body(w, w), &cookies),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(json["ruleset"], "standard");
+    assert_eq!(json["placement_seed"], Value::Null);
+    assert_eq!(json["participants"][1]["start_position"], 4000);
+}
+
+#[sqlx::test]
+async fn submit_accepts_a_preset_and_random_placement(pool: PgPool) {
+    let router = app(pool.clone());
+    let (alice, cookies) = register(&router, "alice").await;
+    let imp = insert_warrior(&pool, alice, "MOV.I $0, $1").await;
+    let (status, json) = send(
+        router,
+        post_json_with_cookies(
+            "/api/matches",
+            &json!({"warrior_ids": [imp, imp], "ruleset": "tiny", "placement": "random"}),
+            &cookies,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(json["ruleset"], "tiny");
+    assert_eq!(json["core_size"], 800);
+    assert_eq!(json["max_steps"], 8000);
+    let seed = json["placement_seed"]
+        .as_i64()
+        .expect("random placement records a seed");
+    assert!((0..=9_007_199_254_740_991).contains(&seed));
+    let start = json["participants"][1]["start_position"].as_i64().unwrap();
+    assert!(
+        (20..=780).contains(&start),
+        "tiny min distance is 20: {start}"
+    );
+}
+
+#[sqlx::test]
+async fn submit_rejects_unknown_rulesets_and_placements(pool: PgPool) {
+    let router = app(pool.clone());
+    let (alice, cookies) = register(&router, "alice").await;
+    let w = insert_warrior(&pool, alice, DWARF).await;
+    for (body, error) in [
+        (
+            json!({"warrior_ids": [w, w], "ruleset": "huge"}),
+            "Unknown ruleset: huge",
+        ),
+        (
+            json!({"warrior_ids": [w, w], "placement": "explicit"}),
+            "Unknown placement: explicit (expected \"fixed\" or \"random\")",
+        ),
+    ] {
+        let (status, json) = send(
+            router.clone(),
+            post_json_with_cookies("/api/matches", &body, &cookies),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(json["error"], error);
+    }
+}
+
+#[sqlx::test]
+async fn submit_rejects_a_warrior_too_long_for_the_ruleset(pool: PgPool) {
+    let router = app(pool.clone());
+    let (alice, cookies) = register(&router, "alice").await;
+    let imp = insert_warrior(&pool, alice, "MOV.I $0, $1").await;
+    // Dwarf is 4 instructions; nano allows 5. Mice-Lite (6) is too long.
+    let mice = insert_warrior(&pool, alice, MICE_LITE).await;
+    let (status, json) = send(
+        router,
+        post_json_with_cookies(
+            "/api/matches",
+            &json!({"warrior_ids": [imp, mice], "ruleset": "nano"}),
+            &cookies,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json["error"],
+        "Warrior 2: warrior has 6 instructions; this ruleset allows at most 5"
+    );
+}
+
+#[sqlx::test]
+async fn replay_returns_the_snapshot_not_the_current_source(pool: PgPool) {
+    let router = app(pool.clone());
+    let (alice, alice_cookies) = register(&router, "alice").await;
+    let (bob, _) = register(&router, "bob").await;
+    let (_, carol_cookies) = register(&router, "carol").await;
+    let w0 = insert_warrior(&pool, alice, DWARF).await;
+    let w1 = insert_warrior(&pool, bob, MICE_LITE).await;
+    let (_, created) = send(
+        router.clone(),
+        post_json_with_cookies(
+            "/api/matches",
+            &json!({"warrior_ids": [w0, w1], "placement": "random"}),
+            &alice_cookies,
+        ),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap().to_string();
+
+    // Edit Alice's warrior after the match.
+    sqlx::query("UPDATE warriors SET source = 'DAT #0, #0' WHERE id = $1")
+        .bind(w0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, replay) = send(
+        router.clone(),
+        get_with_cookies(&format!("/api/matches/{id}/replay"), &alice_cookies),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["match_id"], id);
+    assert_eq!(replay["players"][0]["warrior_source"], DWARF);
+    assert_eq!(replay["players"][1]["warrior_source"], MICE_LITE);
+    assert_eq!(replay["players"][1]["username"], "bob");
+    assert_eq!(
+        replay["players"][1]["start"],
+        created["participants"][1]["start_position"]
+    );
+    assert_eq!(replay["placement_seed"], created["placement_seed"]);
+    assert_eq!(replay["outcome"], created["outcome"]);
+    assert_eq!(replay["steps_taken"], created["steps_taken"]);
+    assert_eq!(replay["steps_per_sec"], 2000);
+
+    // Participant-only, indistinguishable from a missing match.
+    let (status, json) = send(
+        router,
+        get_with_cookies(&format!("/api/matches/{id}/replay"), &carol_cookies),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["error"], "Match not found");
+}
+
+#[sqlx::test]
+async fn replay_of_a_pre_snapshot_match_is_not_available(pool: PgPool) {
+    let router = app(pool.clone());
+    let (alice, cookies) = register(&router, "alice").await;
+    let w = insert_warrior(&pool, alice, DWARF).await;
+    // insert_match writes rows without a source snapshot, like a match
+    // recorded before #176.
+    let id = insert_match(&pool, (w, alice), (w, alice), 0).await;
+    let (status, json) = send(
+        router,
+        get_with_cookies(&format!("/api/matches/{id}/replay"), &cookies),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["error"], "No replay was recorded for this match");
 }

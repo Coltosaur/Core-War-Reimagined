@@ -8,10 +8,11 @@
 //! focused on the pipeline itself — the HTTP + Socket.IO layers already have
 //! their own coverage.
 
-use core_war_backend::matches::battle::{legacy_positions, BattleError, Outcome};
+use core_war_backend::matches::battle::{run_battle, BattleError, Outcome, Ruleset};
 use core_war_backend::matchmaking::runner::{
     execute_and_persist_match, MatchExecuteError, MatchOutcome, Seat,
 };
+use core_war_engine::Preset;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -26,8 +27,15 @@ const DWARF: &str = include_str!("../../engine/tests/warriors/dwarf.red");
 // stand in for a decisive matchup.
 const MICE_LITE: &str = include_str!("../../engine/tests/warriors/mice_lite.red");
 
-const CORE_SIZE: usize = 8000;
 const MAX_STEPS: u64 = 80_000;
+
+/// Rated matches need a seed (DB CHECK, #198). A fixed one keeps these
+/// scenarios deterministic; none of them depend on where the warriors land
+/// (Mice-Lite self-terminates, Imp-vs-Imp always ties).
+const SEEDED: Ruleset = Ruleset {
+    preset: Preset::Standard,
+    seed: Some(2026),
+};
 
 // K_FACTOR is duplicated here (from backend/src/leaderboard/elo.rs) as a
 // deliberate test-side re-declaration: the expected-delta helper below is our
@@ -149,15 +157,7 @@ async fn persist(
             source: src1.to_string(),
         },
     ];
-    execute_and_persist_match(
-        pool,
-        match_id,
-        &seats,
-        &legacy_positions(CORE_SIZE),
-        CORE_SIZE,
-        MAX_STEPS,
-    )
-    .await
+    execute_and_persist_match(pool, match_id, &seats, SEEDED).await
 }
 
 async fn run(pool: &PgPool, s: &Seeded, src0: &str, src1: &str) -> MatchOutcome {
@@ -518,16 +518,20 @@ async fn flipping_a_self_match_to_rated_is_rejected(pool: PgPool) {
     // unique index also catches an UPDATE on matches, not just inserts.
     let s = seed_users_and_warriors(&pool, IMP, IMP).await;
     let match_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO matches (core_size, max_steps, outcome, steps_taken, rated) \
-         VALUES (8000, 80000, 'tie', 80000, FALSE) RETURNING id",
+        // Seeded standard, so the only rule the flip can break is the
+        // self-match one.
+        "INSERT INTO matches \
+           (core_size, max_steps, ruleset, placement_seed, outcome, steps_taken, rated) \
+         VALUES (8000, 80000, 'standard', 1, 'tie', 80000, FALSE) RETURNING id",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     for seat in 0..2i16 {
         sqlx::query(
-            "INSERT INTO match_participants (match_id, seat, user_id, warrior_id, rated) \
-             VALUES ($1, $2, $3, $4, FALSE)",
+            "INSERT INTO match_participants \
+               (match_id, seat, user_id, warrior_id, rated, start_position) \
+             VALUES ($1, $2, $3, $4, FALSE, 0)",
         )
         .bind(match_id)
         .bind(seat)
@@ -542,7 +546,11 @@ async fn flipping_a_self_match_to_rated_is_rejected(pool: PgPool) {
         .bind(match_id)
         .execute(&pool)
         .await;
-    assert!(flip.is_err(), "rating a self-match must fail");
+    let err = flip.expect_err("rating a self-match must fail");
+    assert_eq!(
+        err.as_database_error().and_then(|e| e.constraint()),
+        Some("match_participants_rated_user_once")
+    );
 }
 
 #[sqlx::test]
@@ -586,4 +594,152 @@ async fn a_user_with_match_history_cannot_be_silently_deleted(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(seats, 2);
+}
+
+// =============================================================================
+// Rulesets + replays (#198 / #176)
+// =============================================================================
+
+#[sqlx::test]
+async fn rated_match_records_seed_positions_and_source_snapshot(pool: PgPool) {
+    let s = seed_users_and_warriors(&pool, DWARF, MICE_LITE).await;
+    let outcome = persist(&pool, Uuid::new_v4(), &s, DWARF, MICE_LITE)
+        .await
+        .unwrap();
+
+    let (ruleset, seed): (String, Option<i64>) =
+        sqlx::query_as("SELECT ruleset, placement_seed FROM matches WHERE id = $1")
+            .bind(outcome.match_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((ruleset.as_str(), seed), ("standard", Some(2026)));
+
+    let seats: Vec<(i32, Option<String>)> = sqlx::query_as(
+        "SELECT start_position, warrior_source FROM match_participants \
+         WHERE match_id = $1 ORDER BY seat",
+    )
+    .bind(outcome.match_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(seats[0], (0, Some(DWARF.to_string())));
+    assert_eq!(
+        seats[1],
+        (outcome.positions[1] as i32, Some(MICE_LITE.to_string()))
+    );
+}
+
+#[sqlx::test]
+async fn a_stored_match_replays_to_the_identical_result(pool: PgPool) {
+    // "Done when" for #198: rebuild the battle purely from what was
+    // persisted and get the same outcome and step count.
+    let s = seed_users_and_warriors(&pool, DWARF, MICE_LITE).await;
+    let outcome = persist(&pool, Uuid::new_v4(), &s, DWARF, MICE_LITE)
+        .await
+        .unwrap();
+
+    // Edit the live warrior afterwards: the replay must not care.
+    sqlx::query("UPDATE warriors SET source = 'DAT #0, #0' WHERE id = $1")
+        .bind(s.seat0_warrior)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (ruleset, seed, steps, outcome_str, winner): (
+        String,
+        Option<i64>,
+        i32,
+        String,
+        Option<i16>,
+    ) = sqlx::query_as(
+        "SELECT ruleset, placement_seed, steps_taken, outcome, winner_seat \
+             FROM matches WHERE id = $1",
+    )
+    .bind(outcome.match_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sources: Vec<String> = sqlx::query_scalar(
+        "SELECT warrior_source FROM match_participants WHERE match_id = $1 ORDER BY seat",
+    )
+    .bind(outcome.match_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    let stored = Ruleset {
+        preset: Preset::from_id(&ruleset).unwrap(),
+        seed: seed.map(|s| s as u64),
+    };
+    let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
+    let rerun = run_battle(&refs, &stored.config()).unwrap();
+    assert_eq!(rerun.steps_taken, steps);
+    assert_eq!(rerun.outcome.as_str(), outcome_str);
+    assert_eq!(rerun.outcome.winner_seat().map(|s| s as i16), winner);
+    assert_eq!(rerun.positions, outcome.positions);
+}
+
+#[sqlx::test]
+async fn rated_match_without_a_seed_is_rejected_by_the_schema(pool: PgPool) {
+    // Rated play is pinned to standard + seeded placement.
+    let s = seed_users_and_warriors(&pool, IMP, IMP).await;
+    let seats = [
+        Seat {
+            user_id: s.seat0_user,
+            warrior_id: s.seat0_warrior,
+            source: IMP.to_string(),
+        },
+        Seat {
+            user_id: s.seat1_user,
+            warrior_id: s.seat1_warrior,
+            source: IMP.to_string(),
+        },
+    ];
+    for ruleset in [
+        Ruleset {
+            preset: Preset::Standard,
+            seed: None,
+        },
+        Ruleset {
+            preset: Preset::Tiny,
+            seed: Some(1),
+        },
+    ] {
+        let result = execute_and_persist_match(&pool, Uuid::new_v4(), &seats, ruleset).await;
+        assert!(
+            matches!(result, Err(MatchExecuteError::Db(_))),
+            "{ruleset:?} must not be rated: {result:?}"
+        );
+    }
+    assert_eq!(match_row_count(&pool).await, 0);
+    assert_eq!(current_rating(&pool, s.seat0_user).await, 1200);
+}
+
+#[sqlx::test]
+async fn rated_matches_get_fresh_seeds(pool: PgPool) {
+    let s = seed_users_and_warriors(&pool, IMP, IMP).await;
+    let seats = [
+        Seat {
+            user_id: s.seat0_user,
+            warrior_id: s.seat0_warrior,
+            source: IMP.to_string(),
+        },
+        Seat {
+            user_id: s.seat1_user,
+            warrior_id: s.seat1_warrior,
+            source: IMP.to_string(),
+        },
+    ];
+    let mut positions = std::collections::HashSet::new();
+    for _ in 0..5 {
+        let o = execute_and_persist_match(&pool, Uuid::new_v4(), &seats, Ruleset::rated())
+            .await
+            .unwrap();
+        positions.insert(o.positions[1]);
+    }
+    assert!(
+        positions.len() > 1,
+        "rematches should land at different offsets"
+    );
 }

@@ -2,8 +2,56 @@
 //! `POST /api/matches` (unrated) call [`run_battle`], so the rules and the
 //! result mapping can't drift between them.
 
-use core_war_engine::{parse_warrior, MatchResult, MatchState, WarriorLoadError};
+use core_war_engine::{
+    parse_warrior, ConfigError, MatchConfig, MatchResult, MatchState, Placement, Preset,
+    SetupError, WarriorLoadError,
+};
+use rand::RngCore;
 use std::fmt;
+
+/// Playback rate clients replay a match at. The server runs the battle once,
+/// the outcome is deterministic, and clients render locally paced. Tuning
+/// knob for the viewer: higher is snappier, lower draws out the action.
+pub const REPLAY_STEPS_PER_SEC: u32 = 2000;
+
+/// Largest seed a JS `number` holds exactly (2^53 - 1). The browser replays
+/// from the seed, so the server never issues a bigger one; the database
+/// enforces the same bound.
+pub const MAX_JS_SAFE_SEED: u64 = (1 << 53) - 1;
+
+/// A fresh placement seed from the OS RNG, within [`MAX_JS_SAFE_SEED`].
+pub fn new_seed() -> u64 {
+    rand::rngs::OsRng.next_u64() & MAX_JS_SAFE_SEED
+}
+
+/// The rules a match is played under: an engine preset plus, for seeded
+/// random placement, the seed (`None` = the legacy fixed placement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ruleset {
+    pub preset: Preset,
+    pub seed: Option<u64>,
+}
+
+impl Ruleset {
+    /// What every rated match uses (#198): standard '94, seeded random
+    /// placement with a fresh seed, so a rematch can't be tuned to one
+    /// fixed offset.
+    pub fn rated() -> Self {
+        Self {
+            preset: Preset::Standard,
+            seed: Some(new_seed()),
+        }
+    }
+
+    /// The engine config this ruleset resolves to.
+    pub fn config(&self) -> MatchConfig {
+        let placement = match self.seed {
+            Some(seed) => Placement::Random { seed },
+            None => Placement::Fixed,
+        };
+        self.preset.config().with_placement(placement)
+    }
+}
 
 /// How a finished battle ended, in seat terms. Colour never appears here:
 /// seat → colour is a frontend presentation decision.
@@ -61,20 +109,34 @@ impl Outcome {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BattleOutcome {
     pub outcome: Outcome,
     pub steps_taken: i32,
+    /// Where each seat was loaded (seat `i` at `positions[i]`).
+    pub positions: Vec<usize>,
 }
 
 #[derive(Debug)]
 pub enum BattleError {
     /// The warrior in `seat` failed to parse.
     Parse { seat: usize, message: String },
-    /// A warrior failed to load into core.
-    Load(WarriorLoadError),
-    /// `sources` and `positions` had different lengths.
-    SeatMismatch,
+    /// The warrior in `seat` broke the ruleset (e.g. longer than its
+    /// maximum length). The player can fix this.
+    Rejected {
+        seat: usize,
+        error: WarriorLoadError,
+    },
+    /// The ruleset or placement itself is invalid. A server bug, not the
+    /// player's fault.
+    Config(ConfigError),
+}
+
+impl BattleError {
+    /// True when the player's warrior is at fault (a 4xx, not a 5xx).
+    pub fn is_player_error(&self) -> bool {
+        matches!(self, Self::Parse { .. } | Self::Rejected { .. })
+    }
 }
 
 impl fmt::Display for BattleError {
@@ -84,32 +146,30 @@ impl fmt::Display for BattleError {
             Self::Parse { seat, message } => {
                 write!(f, "Warrior {} parse error: {message}", seat + 1)
             }
-            Self::Load(e) => write!(f, "Warrior load error: {e}"),
-            Self::SeatMismatch => write!(f, "each warrior needs exactly one start position"),
+            Self::Rejected { seat, error } => write!(f, "Warrior {}: {error}", seat + 1),
+            Self::Config(e) => write!(f, "Invalid ruleset: {e}"),
+        }
+    }
+}
+
+impl From<SetupError> for BattleError {
+    fn from(e: SetupError) -> Self {
+        match e {
+            SetupError::Config(c) => Self::Config(c),
+            SetupError::Load { warrior, error } => Self::Rejected {
+                seat: warrior,
+                error,
+            },
         }
     }
 }
 
 impl std::error::Error for BattleError {}
 
-/// The fixed two-seat layout every match used before rulesets: seat 0 at 0,
-/// seat 1 at `core_size / 2`.
-pub fn legacy_positions(core_size: usize) -> Vec<usize> {
-    vec![0, core_size / 2]
-}
-
-/// Run a battle to completion. Warrior `i` (seat `i`) loads at
-/// `positions[i]` with engine id `i`, so the engine's winner id *is* the
-/// winning seat.
-pub fn run_battle(
-    sources: &[&str],
-    positions: &[usize],
-    core_size: usize,
-    max_steps: u64,
-) -> Result<BattleOutcome, BattleError> {
-    if sources.len() != positions.len() {
-        return Err(BattleError::SeatMismatch);
-    }
+/// Run a battle to completion under `config`. Warrior `i` (seat `i`) gets
+/// engine id `i`, so the engine's winner id *is* the winning seat, and is
+/// placed by the config's placement mode.
+pub fn run_battle(sources: &[&str], config: &MatchConfig) -> Result<BattleOutcome, BattleError> {
     let parsed = sources
         .iter()
         .enumerate()
@@ -120,12 +180,8 @@ pub fn run_battle(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-
-    let mut m = MatchState::new(core_size, max_steps);
-    for (seat, (warrior, &position)) in parsed.iter().zip(positions).enumerate() {
-        m.load_warrior(seat, warrior, position)
-            .map_err(BattleError::Load)?;
-    }
+    let refs: Vec<_> = parsed.iter().collect();
+    let (mut m, positions) = MatchState::setup(config, &refs)?;
 
     // Issue #87: the engine's `step()` keeps executing the surviving warrior
     // after a Victory is decided, so left uncapped this loop always runs to
@@ -148,6 +204,7 @@ pub fn run_battle(
     Ok(BattleOutcome {
         outcome,
         steps_taken: m.steps() as i32,
+        positions,
     })
 }
 
@@ -165,7 +222,7 @@ mod tests {
     const IMP: &str = "MOV.I $0, $1";
 
     fn two(a: &str, b: &str) -> Result<BattleOutcome, BattleError> {
-        run_battle(&[a, b], &legacy_positions(8000), 8000, 80_000)
+        run_battle(&[a, b], &Preset::Standard.config())
     }
 
     #[test]
@@ -196,11 +253,43 @@ mod tests {
     }
 
     #[test]
-    fn mismatched_positions_are_rejected() {
-        assert!(matches!(
-            run_battle(&[IMP, IMP], &[0], 8000, 10),
-            Err(BattleError::SeatMismatch)
-        ));
+    fn fixed_ruleset_uses_legacy_positions() {
+        let r = two(IMP, IMP).unwrap();
+        assert_eq!(r.positions, vec![0, 4000]);
+    }
+
+    #[test]
+    fn seeded_ruleset_is_reproducible_from_the_seed() {
+        let ruleset = Ruleset {
+            preset: Preset::Standard,
+            seed: Some(42),
+        };
+        let a = run_battle(&[DWARF, MICE_LITE], &ruleset.config()).unwrap();
+        let b = run_battle(&[DWARF, MICE_LITE], &ruleset.config()).unwrap();
+        assert_eq!(a, b);
+        // Pinned in the engine too: standard + seed 42 puts seat 1 at 6980.
+        assert_eq!(a.positions, vec![0, 6980]);
+    }
+
+    #[test]
+    fn rated_rulesets_draw_fresh_js_safe_seeds() {
+        let seeds: std::collections::HashSet<u64> =
+            (0..20).map(|_| Ruleset::rated().seed.unwrap()).collect();
+        assert!(seeds.len() > 15, "seeds should vary: {seeds:?}");
+        assert!(seeds.iter().all(|&s| s <= MAX_JS_SAFE_SEED));
+        assert_eq!(Ruleset::rated().preset, Preset::Standard);
+    }
+
+    #[test]
+    fn too_long_warrior_is_a_player_error() {
+        let long = "DAT #0, #0\n".repeat(101);
+        let err = two(IMP, &long).unwrap_err();
+        assert!(err.is_player_error());
+        assert!(matches!(err, BattleError::Rejected { seat: 1, .. }));
+        assert_eq!(
+            err.to_string(),
+            "Warrior 2: warrior has 101 instructions; this ruleset allows at most 100"
+        );
     }
 
     #[test]

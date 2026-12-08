@@ -1,7 +1,7 @@
 use crate::auth::middleware::AuthUser;
 use crate::errors::AppError;
-use crate::matches::battle::{legacy_positions, run_battle, BattleError};
-use crate::matches::store::{self, NewMatch, NewParticipant};
+use crate::matches::battle::{new_seed, run_battle, Ruleset};
+use crate::matches::store::{self, NewMatch, NewParticipant, Replay, ReplayError};
 use crate::models::match_record::MatchRecord;
 use crate::models::warrior::Warrior;
 use crate::AppState;
@@ -9,11 +9,10 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
+use core_war_engine::Preset;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const CORE_SIZE: usize = 8000;
-const MAX_STEPS: u64 = 80_000;
 /// Seats an ad-hoc match may have. Two until melee battles exist; the
 /// request shape (`warrior_ids`) already allows more.
 const MAX_SEATS: usize = 2;
@@ -22,6 +21,31 @@ const MAX_SEATS: usize = 2;
 pub struct SubmitMatchRequest {
     /// One warrior per seat, in seat order.
     pub warrior_ids: Vec<Uuid>,
+    /// Engine preset id (`nano` / `tiny` / `standard` / `big`). Presets
+    /// only, never free-form sizes, so the server's cost per battle is
+    /// bounded (#198). Defaults to `standard`.
+    pub ruleset: Option<String>,
+    /// `"fixed"` (default) or `"random"` (the server picks the seed).
+    pub placement: Option<String>,
+}
+
+/// Resolve the request's ruleset, failing closed on anything unknown.
+fn requested_ruleset(body: &SubmitMatchRequest) -> Result<Ruleset, AppError> {
+    let preset = match body.ruleset.as_deref() {
+        None => Preset::Standard,
+        Some(id) => Preset::from_id(id)
+            .ok_or_else(|| AppError::BadRequest(format!("Unknown ruleset: {id}")))?,
+    };
+    let seed = match body.placement.as_deref() {
+        None | Some("fixed") => None,
+        Some("random") => Some(new_seed()),
+        Some(other) => {
+            return Err(AppError::BadRequest(format!(
+                "Unknown placement: {other} (expected \"fixed\" or \"random\")"
+            )))
+        }
+    };
+    Ok(Ruleset { preset, seed })
 }
 
 #[derive(Deserialize)]
@@ -51,6 +75,7 @@ pub async fn submit(
             "warrior_ids must list exactly {MAX_SEATS} warriors"
         )));
     }
+    let ruleset = requested_ruleset(&body)?;
 
     let mut warriors = Vec::with_capacity(body.warrior_ids.len());
     for (seat, id) in body.warrior_ids.iter().enumerate() {
@@ -73,16 +98,20 @@ pub async fn submit(
 
     let battle = {
         let sources: Vec<String> = warriors.iter().map(|w| w.source.clone()).collect();
+        let config = ruleset.config();
         tokio::task::spawn_blocking(move || {
             let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
-            run_battle(&refs, &legacy_positions(CORE_SIZE), CORE_SIZE, MAX_STEPS)
+            run_battle(&refs, &config)
         })
         .await
         .map_err(|e| AppError::Internal(format!("Battle task failed: {e}")))?
     }
-    .map_err(|e| match e {
-        BattleError::Parse { .. } => AppError::BadRequest(e.to_string()),
-        BattleError::Load(_) | BattleError::SeatMismatch => AppError::Internal(e.to_string()),
+    .map_err(|e| {
+        if e.is_player_error() {
+            AppError::BadRequest(e.to_string())
+        } else {
+            AppError::Internal(e.to_string())
+        }
     })?;
 
     // Ad-hoc matches don't touch Elo, so they're unrated and stay out of
@@ -94,6 +123,8 @@ pub async fn submit(
             seat,
             user_id: w.user_id,
             warrior_id: w.id,
+            start_position: battle.positions[seat],
+            warrior_source: w.source.clone(),
             rating_before: None,
             rating_after: None,
         })
@@ -104,8 +135,7 @@ pub async fn submit(
         &mut tx,
         &NewMatch {
             id: None,
-            core_size: CORE_SIZE,
-            max_steps: MAX_STEPS,
+            ruleset,
             outcome: battle.outcome,
             steps_taken: battle.steps_taken,
             rated: false,
@@ -157,4 +187,23 @@ pub async fn list(
         page,
         per_page,
     }))
+}
+
+/// The replay of a match the caller played in (#176): the exact sources,
+/// start positions and ruleset, in the `match:start` shape. Participant-only
+/// like `get`; matches from before replay snapshots existed answer 404 with
+/// a distinct message, since their exact source was never recorded.
+pub async fn replay(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Replay>, AppError> {
+    match store::fetch_replay(&state.db, id, user.user_id).await {
+        Ok(replay) => Ok(Json(replay)),
+        Err(ReplayError::NotFound) => Err(AppError::NotFound("Match not found".into())),
+        Err(ReplayError::NotRecorded) => Err(AppError::NotFound(
+            "No replay was recorded for this match".into(),
+        )),
+        Err(ReplayError::Db(e)) => Err(e.into()),
+    }
 }

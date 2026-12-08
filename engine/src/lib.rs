@@ -16,6 +16,7 @@
 
 pub mod bench;
 pub mod config;
+pub mod evolve;
 pub mod instruction;
 pub mod parser;
 pub mod serialize;

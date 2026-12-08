@@ -518,3 +518,32 @@ fn canonical_warriors_round_trip_through_to_redcode() {
         assert!(written.contains(&first), "{file}");
     }
 }
+
+/// #200's "done when": evolution against a fixed opponent, scored by the
+/// real benchmark, improves over generations, and the champion is an
+/// ordinary warrior (writes out, parses back, fits the ruleset).
+#[test]
+fn evolution_improves_the_benchmark_score_against_dwarf() {
+    use core_war_engine::evolve::{initial_population, next_generation, EvolveParams};
+    let cfg = Preset::Nano.config();
+    let dwarf = parse_warrior(DWARF).unwrap();
+    let score = |w: &ParsedWarrior| run_rounds(&cfg, w, &dwarf, 12, 7).unwrap().score() as f64;
+    let mut pop = initial_population(&cfg, 24, 2026, None);
+    let mut best_per_gen = Vec::new();
+    for gen in 0..12 {
+        let fitness: Vec<f64> = pop.iter().map(score).collect();
+        best_per_gen.push(fitness.iter().cloned().fold(f64::MIN, f64::max));
+        pop = next_generation(&pop, &fitness, &EvolveParams::default(), &cfg, gen).unwrap();
+    }
+    println!("best per generation: {best_per_gen:?}");
+    // Elitism: the best never drops.
+    assert!(best_per_gen.windows(2).all(|w| w[1] >= w[0]));
+    assert!(
+        best_per_gen.last() > best_per_gen.first(),
+        "{best_per_gen:?}"
+    );
+    let champion = &pop[0];
+    let back = parse_warrior(&champion.to_redcode()).unwrap();
+    assert_eq!(back.instructions(), champion.instructions());
+    assert!(champion.instructions().len() <= cfg.max_length);
+}

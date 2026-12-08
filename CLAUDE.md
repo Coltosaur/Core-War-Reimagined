@@ -57,12 +57,13 @@ To add a new canonical warrior: drop the `.red` file in `engine/tests/warriors/`
 
 ## Architecture
 
-Three independent components, **two** deployment services (frontend static + backend API):
+Three independent components (plus the local-only `mcp/` tool server), **two** deployment services (frontend static + backend API):
 
 ```
 engine/    Rust crate → Wasm (wasm-bindgen, wasm-pack). NOT a server process.
 frontend/  React 18 + TypeScript + Vite. Imports the Wasm module directly.
 backend/   Rust (axum + socketioxide + tokio). Postgres via sqlx, Redis via redis-rs.
+mcp/       Rust stdio MCP server (rmcp) over the engine: parse/battle/benchmark tools for Claude (#202). Local only, not deployed.
 ```
 
 **Critical architectural rule:** The Rust engine compiles to Wasm and runs **in the browser** alongside the frontend — it is not a server-side process and is not bundled into the backend container. The backend also depends on the engine as a native Rust crate for server-side match validation (no FFI bridge needed — just a `path` dependency in `Cargo.toml`).
@@ -150,7 +151,7 @@ Engine release build: `wasm-pack build --target web --release` (uses `opt-level 
 
 Backend release build: `cargo build --release` from `backend/`. Output binary at `backend/target/release/core-war-backend`.
 
-**Testing:** Engine has unit + integration tests (`cargo test` in `engine/`). Backend has unit tests and integration tests requiring Postgres (`cargo test` in `backend/`). Frontend uses Vitest + Testing Library (`npm test` in `frontend/`). **Linting/formatting:** `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in both `engine/` and `backend/`. The engine also needs `cargo clippy --target wasm32-unknown-unknown -- -D warnings`, since `wasm.rs` only compiles for wasm32. Frontend has ESLint (`npm run lint`), Prettier (`npm run format`), and a type-check (`npm run typecheck`, i.e. `tsc -b`; `npm run build` runs it first). Vite and Vitest strip types without checking them, so `typecheck` is the only thing that catches type errors. `tsconfig.json` is solution-style: `tsconfig.app.json` covers browser code (DOM types, no Node types), and `tsconfig.node.json` covers `vite.config.ts` plus the files that import `node:*` (`src/deploy/`, `routes.test.ts`, `tokens.test.ts`). A new file that imports `node:*` must be added to the node project's `include` and the app project's `exclude`.
+**Testing:** Engine has unit + integration tests (`cargo test` in `engine/`). The MCP server (`mcp/`, see `mcp/README.md`) has unit tests plus `tests/stdio.rs`, which spawns the real binary and calls every tool over stdio; it uses rmcp 3 without the `chrono` feature. Backend has unit tests and integration tests requiring Postgres (`cargo test` in `backend/`). Frontend uses Vitest + Testing Library (`npm test` in `frontend/`). **Linting/formatting:** `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in both `engine/` and `backend/`. The engine also needs `cargo clippy --target wasm32-unknown-unknown -- -D warnings`, since `wasm.rs` only compiles for wasm32. Frontend has ESLint (`npm run lint`), Prettier (`npm run format`), and a type-check (`npm run typecheck`, i.e. `tsc -b`; `npm run build` runs it first). Vite and Vitest strip types without checking them, so `typecheck` is the only thing that catches type errors. `tsconfig.json` is solution-style: `tsconfig.app.json` covers browser code (DOM types, no Node types), and `tsconfig.node.json` covers `vite.config.ts` plus the files that import `node:*` (`src/deploy/`, `routes.test.ts`, `tokens.test.ts`). A new file that imports `node:*` must be added to the node project's `include` and the app project's `exclude`.
 
 ## Environment
 

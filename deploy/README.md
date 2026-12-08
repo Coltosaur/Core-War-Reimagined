@@ -441,7 +441,36 @@ for uncommitted changes) and recorded in `.backend-image-tag`, so
 
 ### 9a. Rollback to an earlier backend image
 
-Every push to master publishes an immutable `master-<sha>` tag alongside
+**Automatic rollback (#187).** A CI deploy whose backend doesn't come up
+healthy (crash at startup, bad config, network aliases that can't be
+repaired, health check timing out after 60s) rolls back to the **last tag
+that deployed healthy** (`~/corewar/.backend-image-tag.good`, written only
+after a passing health check, so a cancelled or timed-out deploy is never
+the target) **and the config it ran with**: the workflow syncs the compose
+file, Caddyfile and `compose.sh` into `~/corewar/.incoming/`, and the
+script keeps the replaced copies in `~/corewar/.previous/` and puts them
+back. It restarts on that tag and waits for it to be healthy. The job is
+still marked **failed**, and its log ends with one of:
+
+- `Rolled back: <prev> is running and healthy.` Production is fine on the
+  old image. Fix the new one and deploy again.
+- `... AND the rollback to <prev> failed. Production is down.` Neither image
+  is healthy. Follow the manual steps below, picking a tag known to work.
+- `no previous tag to roll back to` / `already the deployed tag`: first
+  deploy, or a redeploy of the same tag. Nothing older to go to: manual
+  steps below.
+
+A failed **migration** never gets this far: it stops the deploy before
+anything is restarted, with the old backend still serving (§9b), and puts
+the old config files back. `./deploy/deploy.sh` (manual deploy) doesn't
+touch `.backend-image-tag.good`, so after a manual deploy the rollback
+target is still the last CI deploy that passed its health check. The logic
+is `deploy/remote-deploy.sh`; `deploy/test/remote-deploy.test.sh` tests it
+(CI job "Deploy scripts"). Images from before #77 run migrations
+themselves and refuse a newer schema, so a rollback onto one of those
+after a migrating deploy fails loudly (the second case above).
+
+**Manual rollback.** Every push to master publishes an immutable `master-<sha>` tag alongside
 `:latest` (see the `Compute image tags` step in
 `.github/workflows/deploy-backend.yml`). `compose.sh` runs whatever tag
 `.backend-image-tag` names, so pinning to an older SHA is one file

@@ -41,6 +41,7 @@
 
 use std::collections::VecDeque;
 
+use crate::config::{ConfigError, MatchConfig};
 use crate::instruction::{AddressMode, Field, Instruction, Modifier, Opcode, Operand};
 
 /// Warrior ids run from 0 to `MAX_WARRIORS - 1`. Cell owners are stored as
@@ -57,6 +58,8 @@ pub enum WarriorLoadError {
     /// Another warrior in the match already has this id, so the two would
     /// share cell ownership.
     DuplicateId { id: usize },
+    /// The warrior has more instructions than the match's `max_length`.
+    TooLong { length: usize, max_length: usize },
 }
 
 impl std::fmt::Display for WarriorLoadError {
@@ -69,11 +72,44 @@ impl std::fmt::Display for WarriorLoadError {
             WarriorLoadError::DuplicateId { id } => {
                 write!(f, "a warrior with id {id} is already in the match")
             }
+            WarriorLoadError::TooLong { length, max_length } => write!(
+                f,
+                "warrior has {length} instructions; this ruleset allows at most {max_length}"
+            ),
         }
     }
 }
 
 impl std::error::Error for WarriorLoadError {}
+
+/// Why [`MatchState::setup`] couldn't build a match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupError {
+    /// The ruleset is invalid or the warriors can't be placed under it.
+    Config(ConfigError),
+    /// A warrior couldn't be loaded (e.g. it exceeds `max_length`).
+    Load {
+        warrior: usize,
+        error: WarriorLoadError,
+    },
+}
+
+impl From<ConfigError> for SetupError {
+    fn from(e: ConfigError) -> Self {
+        SetupError::Config(e)
+    }
+}
+
+impl std::fmt::Display for SetupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SetupError::Config(e) => write!(f, "{e}"),
+            SetupError::Load { warrior, error } => write!(f, "warrior {}: {error}", warrior + 1),
+        }
+    }
+}
+
+impl std::error::Error for SetupError {}
 
 /// The shared memory array. Indexing is circular modulo `size()`.
 ///
@@ -249,6 +285,9 @@ pub struct MatchState {
     /// fails to spawn a new process when this limit is reached (the
     /// continuing process still runs). Standard value is 8000.
     max_processes: usize,
+    /// Longest warrior `load_warrior` accepts. `None` (the `new()` default)
+    /// means unbounded; `with_config` sets it from the ruleset.
+    max_length: Option<usize>,
     /// Round-robin index — the warrior whose turn it is next.
     next_warrior: usize,
 }
@@ -261,8 +300,40 @@ impl MatchState {
             steps: 0,
             max_steps,
             max_processes: 8000,
+            max_length: None,
             next_warrior: 0,
         }
+    }
+
+    /// Create an empty match under a ruleset: core size, step limit,
+    /// process cap and maximum warrior length all come from `config`.
+    /// Placement isn't applied here (no warriors yet); use
+    /// [`MatchState::setup`] to place and load warriors in one go, or
+    /// [`MatchConfig::positions`] to resolve addresses yourself.
+    pub fn with_config(config: &MatchConfig) -> Self {
+        let mut state = Self::new(config.core_size, config.max_steps);
+        state.max_processes = config.max_processes;
+        state.max_length = Some(config.max_length);
+        state
+    }
+
+    /// Build a ready-to-run match: validate `config`, resolve a load address
+    /// for each warrior under its placement mode, and load warrior `i` with
+    /// id `i`. Returns the match and the resolved load addresses (warrior
+    /// `i` at `positions[i]`), which callers persist so a replay can be
+    /// rebuilt exactly.
+    pub fn setup(
+        config: &MatchConfig,
+        warriors: &[&crate::parser::ParsedWarrior],
+    ) -> Result<(Self, Vec<usize>), SetupError> {
+        let positions = config.positions(warriors.len())?;
+        let mut state = Self::with_config(config);
+        for (id, (warrior, &position)) in warriors.iter().zip(&positions).enumerate() {
+            state
+                .load_warrior(id, warrior, position)
+                .map_err(|error| SetupError::Load { warrior: id, error })?;
+        }
+        Ok((state, positions))
     }
 
     /// Set the maximum number of processes a single warrior can have.
@@ -274,6 +345,11 @@ impl MatchState {
     /// The configured process count limit per warrior.
     pub fn max_processes(&self) -> usize {
         self.max_processes
+    }
+
+    /// The longest warrior this match accepts, if bounded.
+    pub fn max_length(&self) -> Option<usize> {
+        self.max_length
     }
 
     /// Add a warrior to the match. Used at setup time, before stepping begins.
@@ -314,6 +390,12 @@ impl MatchState {
         // Checked before writing any cells, so a rejected warrior leaves no
         // trace in core.
         self.check_new_warrior_id(id)?;
+        if let Some(max_length) = self.max_length {
+            let length = parsed.instructions().len();
+            if length > max_length {
+                return Err(WarriorLoadError::TooLong { length, max_length });
+            }
+        }
         // Attribute the initial load to this warrior so the visualizer
         // shows the starting code in the warrior's color.
         self.core.begin_write(id);
@@ -2494,6 +2576,85 @@ mod tests {
         assert_eq!(state.warriors().len(), 1);
         assert_eq!(state.core().get(32), Instruction::dat_zero());
         assert_eq!(state.core().owner(32), 0);
+    }
+
+    #[test]
+    fn with_config_applies_ruleset_limits() {
+        let config = crate::Preset::Tiny.config();
+        let state = MatchState::with_config(&config);
+        assert_eq!(state.core().size(), 800);
+        assert_eq!(state.max_steps(), 8000);
+        assert_eq!(state.max_processes(), 800);
+        assert_eq!(state.max_length(), Some(20));
+        // Plain new() stays unbounded so existing callers are unaffected.
+        assert_eq!(MatchState::new(64, 10).max_length(), None);
+    }
+
+    #[test]
+    fn too_long_warrior_is_rejected_without_touching_core() {
+        let source = "DAT #0, #0\n".repeat(6);
+        let parsed = crate::parse_warrior(&source).unwrap();
+        let mut state = MatchState::with_config(&crate::Preset::Nano.config());
+        assert_eq!(
+            state.load_warrior(0, &parsed, 10),
+            Err(WarriorLoadError::TooLong {
+                length: 6,
+                max_length: 5
+            }),
+        );
+        assert!(state.warriors().is_empty());
+        assert_eq!(state.core().owner(10), 0);
+
+        // Exactly max_length is fine.
+        let ok = crate::parse_warrior(&"DAT #0, #0\n".repeat(5)).unwrap();
+        state.load_warrior(0, &ok, 10).unwrap();
+    }
+
+    #[test]
+    fn setup_places_and_loads_every_warrior() {
+        let imp = crate::parse_warrior("MOV.I $0, $1").unwrap();
+        let config = crate::Preset::Standard
+            .config()
+            .with_placement(crate::Placement::Random { seed: 42 });
+        let (state, positions) = MatchState::setup(&config, &[&imp, &imp]).unwrap();
+        assert_eq!(positions, vec![0, 6980]);
+        assert_eq!(state.warriors().len(), 2);
+        assert_eq!(state.warriors()[1].id(), 1);
+        assert_eq!(state.warriors()[1].next_process_pc(), Some(6980));
+        assert_eq!(state.core().owner(6980), 2);
+    }
+
+    #[test]
+    fn setup_reports_which_warrior_failed_to_load() {
+        let imp = crate::parse_warrior("MOV.I $0, $1").unwrap();
+        let long = crate::parse_warrior(&"DAT #0, #0\n".repeat(6)).unwrap();
+        let err = MatchState::setup(&crate::Preset::Nano.config(), &[&imp, &long]).unwrap_err();
+        assert_eq!(
+            err,
+            SetupError::Load {
+                warrior: 1,
+                error: WarriorLoadError::TooLong {
+                    length: 6,
+                    max_length: 5
+                }
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "warrior 2: warrior has 6 instructions; this ruleset allows at most 5"
+        );
+    }
+
+    #[test]
+    fn setup_rejects_an_impossible_layout() {
+        let imp = crate::parse_warrior("MOV.I $0, $1").unwrap();
+        let config = crate::Preset::Nano
+            .config()
+            .with_placement(crate::Placement::Explicit(vec![0, 3]));
+        assert!(matches!(
+            MatchState::setup(&config, &[&imp, &imp]),
+            Err(SetupError::Config(crate::ConfigError::TooClose { .. }))
+        ));
     }
 
     #[test]

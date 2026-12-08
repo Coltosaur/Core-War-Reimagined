@@ -49,9 +49,14 @@
 
 use wasm_bindgen::prelude::*;
 
+use crate::config::{MatchConfig, Placement, Preset};
 use crate::parser::ParsedWarrior;
 use crate::vm::{MatchResult, MatchState};
 use crate::Instruction;
+
+/// Largest integer a JS `number` holds exactly (2^53 - 1). Seeds cross the
+/// boundary as `number`, so the server only issues seeds up to this value.
+const MAX_SAFE_SEED: f64 = 9_007_199_254_740_991.0;
 
 // ─── Free functions ─────────────────────────────────────────────────
 
@@ -69,6 +74,112 @@ pub fn parse_warrior(source: &str) -> Result<WasmParsedWarrior, JsValue> {
     crate::parse_warrior(source)
         .map(|pw| WasmParsedWarrior { inner: pw })
         .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Machine ids of every ruleset preset, smallest core first
+/// (`["nano", "tiny", "standard", "big"]`).
+#[wasm_bindgen(js_name = "presetIds")]
+pub fn preset_ids() -> Vec<String> {
+    Preset::ALL.iter().map(|p| p.id().to_string()).collect()
+}
+
+// ─── MatchConfig wrapper ────────────────────────────────────────────
+
+/// A battle ruleset. Only named presets can be constructed (rulesets are
+/// presets-only by design, so the server never sees arbitrary sizes); the
+/// placement mode is the one thing callers choose.
+///
+/// ```js
+/// const config = MatchConfig.preset("tiny");
+/// config.setRandomPlacement(12345);
+/// const positions = config.positions(2); // Uint32Array, throws if impossible
+/// const match = MatchState.withConfig(config);
+/// match.loadWarrior(0, w0, positions[0]);
+/// match.loadWarrior(1, w1, positions[1]);
+/// ```
+#[wasm_bindgen(js_name = "MatchConfig")]
+pub struct WasmMatchConfig {
+    inner: MatchConfig,
+}
+
+#[wasm_bindgen(js_class = "MatchConfig")]
+impl WasmMatchConfig {
+    /// The ruleset for a preset id (see `presetIds()`), with fixed
+    /// placement. Throws on an unknown id.
+    pub fn preset(id: &str) -> Result<WasmMatchConfig, JsValue> {
+        Preset::from_id(id)
+            .map(|p| WasmMatchConfig { inner: p.config() })
+            .ok_or_else(|| JsValue::from_str(&format!("unknown ruleset preset: {id}")))
+    }
+
+    /// Human-readable label for a preset id, or `undefined` if unknown.
+    #[wasm_bindgen(js_name = "presetLabel")]
+    pub fn preset_label(id: &str) -> Option<String> {
+        Preset::from_id(id).map(|p| p.label().to_string())
+    }
+
+    #[wasm_bindgen(getter, js_name = "coreSize")]
+    pub fn core_size(&self) -> usize {
+        self.inner.core_size
+    }
+
+    #[wasm_bindgen(getter, js_name = "maxSteps")]
+    pub fn max_steps(&self) -> f64 {
+        self.inner.max_steps as f64
+    }
+
+    #[wasm_bindgen(getter, js_name = "maxLength")]
+    pub fn max_length(&self) -> usize {
+        self.inner.max_length
+    }
+
+    #[wasm_bindgen(getter, js_name = "minDistance")]
+    pub fn min_distance(&self) -> usize {
+        self.inner.min_distance
+    }
+
+    #[wasm_bindgen(getter, js_name = "maxProcesses")]
+    pub fn max_processes(&self) -> usize {
+        self.inner.max_processes
+    }
+
+    /// Place warriors at 0 and `coreSize / 2` (the default).
+    #[wasm_bindgen(js_name = "setFixedPlacement")]
+    pub fn set_fixed_placement(&mut self) {
+        self.inner.placement = Placement::Fixed;
+    }
+
+    /// Place warriors pMARS-style from `seed`. The seed must be a
+    /// non-negative integer no larger than `Number.MAX_SAFE_INTEGER`, so it
+    /// survives the trip through a JS `number` unchanged. Throws otherwise.
+    #[wasm_bindgen(js_name = "setRandomPlacement")]
+    pub fn set_random_placement(&mut self, seed: f64) -> Result<(), JsValue> {
+        if !(seed.fract() == 0.0 && (0.0..=MAX_SAFE_SEED).contains(&seed)) {
+            return Err(JsValue::from_str(
+                "seed must be an integer between 0 and Number.MAX_SAFE_INTEGER",
+            ));
+        }
+        self.inner.placement = Placement::Random { seed: seed as u64 };
+        Ok(())
+    }
+
+    /// Place warriors at exactly these addresses (sandbox only). Validated
+    /// when `positions()` is called.
+    #[wasm_bindgen(js_name = "setExplicitPlacement")]
+    pub fn set_explicit_placement(&mut self, positions: Vec<u32>) {
+        self.inner.placement =
+            Placement::Explicit(positions.into_iter().map(|p| p as usize).collect());
+    }
+
+    /// Resolve the load address of each of `warriors` warriors as a
+    /// `Uint32Array`. Throws (an error string) if the placement is
+    /// impossible or breaks the minimum distance.
+    pub fn positions(&self, warriors: usize) -> Result<Vec<u32>, JsValue> {
+        self.inner
+            .positions(warriors)
+            .map(|ps| ps.into_iter().map(|p| p as u32).collect())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
 }
 
 // ─── ParsedWarrior wrapper ──────────────────────────────────────────
@@ -141,11 +252,23 @@ impl WasmMatchState {
         }
     }
 
+    /// Create an empty match under a ruleset: core size, step limit,
+    /// process cap and maximum warrior length come from `config`. Load
+    /// warriors at `config.positions(n)`. `loadWarrior` then throws for a
+    /// warrior longer than the ruleset's `maxLength`.
+    #[wasm_bindgen(js_name = "withConfig")]
+    pub fn with_config(config: &WasmMatchConfig) -> Self {
+        Self {
+            inner: MatchState::with_config(&config.inner),
+        }
+    }
+
     /// Load a parsed warrior into core at `baseAddress` and register it
     /// in the match with the given `id`. The warrior's instructions are
     /// written sequentially starting at `baseAddress`, and its first
     /// process starts at `baseAddress + warrior.startOffset()`.
-    /// Throws (an error string) if `id` is out of range or already loaded.
+    /// Throws (an error string) if `id` is out of range or already loaded,
+    /// or the warrior exceeds the ruleset's maximum length.
     #[wasm_bindgen(js_name = "loadWarrior")]
     pub fn load_warrior(
         &mut self,

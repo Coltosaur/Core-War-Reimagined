@@ -22,7 +22,8 @@
 //! clean usage example for the eventual frontend and backend code.
 
 use core_war_engine::{
-    parse_warrior, MatchResult, MatchState, Opcode, WarriorLoadError, MAX_WARRIORS,
+    parse_warrior, MatchConfig, MatchResult, MatchState, Opcode, Placement, Preset, SetupError,
+    WarriorLoadError, MAX_WARRIORS,
 };
 
 const IMP: &str = include_str!("warriors/imp.red");
@@ -392,4 +393,57 @@ fn loading_a_warrior_past_the_id_limit_is_an_error() {
     let err = state.load_warrior(MAX_WARRIORS, &imp, 100).unwrap_err();
     assert_eq!(err, WarriorLoadError::IdOutOfRange { id: MAX_WARRIORS });
     assert_eq!(state.warriors().len(), 1);
+}
+
+/// Rulesets (#196): canonical warriors loaded through a `MatchConfig`
+/// instead of hand-picked addresses. The same seed must give the same
+/// layout and therefore the same battle, which is what lets the server and
+/// the browser agree on a rated match from just the seed.
+#[test]
+fn canonical_warriors_battle_under_a_seeded_ruleset() {
+    let dwarf = parse_warrior(DWARF).expect("Dwarf should parse");
+    let imp = parse_warrior(IMP).expect("Imp should parse");
+    let config = Preset::Standard
+        .config()
+        .with_placement(Placement::Random { seed: 2026 });
+
+    let run = || {
+        let (mut state, positions) =
+            MatchState::setup(&config, &[&dwarf, &imp]).expect("setup should succeed");
+        while state.step() {}
+        (positions, state.steps(), state.result())
+    };
+    let (positions, steps, result) = run();
+    assert_eq!(positions[0], 0);
+    assert!(positions[1] >= config.min_distance);
+    assert!(positions[1] <= config.core_size - config.min_distance);
+    assert_eq!(run(), (positions, steps, result), "same seed, same battle");
+}
+
+/// Every preset can host the canonical two-warrior battle (all canonical
+/// warriors fit nano's 5-instruction limit except the longer ones, which
+/// must be rejected cleanly rather than overlap).
+#[test]
+fn presets_enforce_max_length_on_canonical_warriors() {
+    let mice = parse_warrior(MICE).expect("Mice should parse");
+    let imp = parse_warrior(IMP).expect("Imp should parse");
+    assert!(mice.instructions().len() > 5);
+
+    let err = MatchState::setup(&Preset::Nano.config(), &[&imp, &mice]).unwrap_err();
+    assert!(matches!(
+        err,
+        SetupError::Load {
+            warrior: 1,
+            error: WarriorLoadError::TooLong { max_length: 5, .. }
+        }
+    ));
+
+    let (state, positions) =
+        MatchState::setup(&MatchConfig::default(), &[&imp, &mice]).expect("standard fits Mice");
+    assert_eq!(
+        positions,
+        vec![0, 4000],
+        "default config keeps legacy placement"
+    );
+    assert_eq!(state.max_length(), Some(100));
 }

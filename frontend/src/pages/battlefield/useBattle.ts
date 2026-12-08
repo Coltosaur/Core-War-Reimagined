@@ -9,6 +9,7 @@ import { useWarriorLibrary, type Warrior } from '../../warriors/library';
 import { ONGOING } from './battleResult';
 import {
   RULESET_CORE_SIZE,
+  RULESET_MAX_STEPS,
   newSeed,
   rulesFromParams,
   writeRulesToParams,
@@ -59,7 +60,8 @@ export function useBattle() {
   // The ruleset and placement (#197), from the URL so links reproduce a
   // battle exactly.
   const [rules, setRulesState] = useState<BattleRules>(() => rulesFromParams(searchParams));
-  const [maxSteps, setMaxSteps] = useState(0);
+  // Known before the engine loads, and right even when a battle can't start.
+  const maxSteps = RULESET_MAX_STEPS[rules.ruleset];
   const geometry = useMemo(() => gridGeometry(RULESET_CORE_SIZE[rules.ruleset]), [rules.ruleset]);
   // The pointer handlers read it through a ref so they stay stable.
   const geometryRef = useRef(geometry);
@@ -166,6 +168,10 @@ export function useBattle() {
     if (!gridRef.current) return;
     const renderer = createCoreRenderer(gridRef.current, geometry);
     rendererRef.current = renderer;
+    // A hovered address belongs to the old layout (and may not exist in a
+    // smaller core): drop it until the pointer moves again.
+    hoveredAddrRef.current = -1;
+    if (tooltipRef.current) tooltipRef.current.style.display = 'none';
     if (matchRef.current) renderer.update(matchRef.current.coreOwnership());
     return () => {
       renderer.destroy();
@@ -189,9 +195,22 @@ export function useBattle() {
       matchRef.current?.free();
       matchRef.current = null;
 
+      // Every way a load can fail ends here: the previous battle is gone,
+      // so nothing on screen may still look like a playable battle.
+      const fail = (message: string) => {
+        setParseError(message);
+        rendererRef.current?.update(new Uint8Array(RULESET_CORE_SIZE[battleRules.ruleset]));
+        setWarriors([]);
+        setProcesses([]);
+        setStepCount(0);
+        setResultCode(ONGOING);
+        setResultWinner(-1);
+        setSelection(null);
+      };
+
       const picked = ids.map((id) => libraryById.get(id));
       if (picked.some((w) => !w)) {
-        setParseError('Selected warrior not found in library.');
+        fail('Selected warrior not found in library.');
         return;
       }
       const chosen = picked as Warrior[];
@@ -200,16 +219,16 @@ export function useBattle() {
       try {
         parsed = chosen.map((w) => parseWarrior(w.source));
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        setParseError(`Parse error: ${msg}`);
+        fail(`Parse error: ${e instanceof Error ? e.message : String(e)}`);
         return;
       }
       // The engine builds the ruleset, resolves placement (checking the
       // minimum distance) and enforces the length limit; its messages are
       // shown as they are.
-      const config = MatchConfig.preset(battleRules.ruleset);
+      let config: MatchConfig | null = null;
       let match: MatchState;
       try {
+        config = MatchConfig.preset(battleRules.ruleset);
         const p = battleRules.placement;
         if (p.kind === 'random') config.setRandomPlacement(p.seed);
         if (p.kind === 'targeted') config.setExplicitPlacement([0, p.offset]);
@@ -222,19 +241,11 @@ export function useBattle() {
           match.free();
           throw e;
         }
-        setMaxSteps(config.maxSteps);
       } catch (e) {
-        setParseError(`Can't start this battle: ${e instanceof Error ? e.message : String(e)}`);
-        // Blank the grid: the previous battle is gone and must not look
-        // playable.
-        rendererRef.current?.update(new Uint8Array(RULESET_CORE_SIZE[battleRules.ruleset]));
-        setWarriors([]);
-        setProcesses([]);
-        setStepCount(0);
-        setResultCode(ONGOING);
+        fail(`Can't start this battle: ${e instanceof Error ? e.message : String(e)}`);
         return;
       } finally {
-        config.free();
+        config?.free();
       }
       setParseError(null);
       matchRef.current = match;
@@ -258,7 +269,7 @@ export function useBattle() {
         })),
       );
     },
-    [libraryById],
+    [libraryById, setSelection],
   );
 
   useEffect(() => {

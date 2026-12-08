@@ -117,8 +117,10 @@ function OffsetInput({
 }) {
   const [draft, setDraft] = useState(String(offset));
   const commit = () => {
-    const n = Number(draft);
-    if (Number.isInteger(n) && n >= 0 && n < coreSize && n !== offset) onCommit(n);
+    // Digits only: an empty or partial number input reads as '', which
+    // Number() would turn into 0.
+    const n = /^\d+$/.test(draft.trim()) ? Number(draft.trim()) : NaN;
+    if (Number.isSafeInteger(n) && n < coreSize && n !== offset) onCommit(n);
     else setDraft(String(offset));
   };
   return (

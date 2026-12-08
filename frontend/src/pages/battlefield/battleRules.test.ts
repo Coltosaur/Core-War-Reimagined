@@ -3,6 +3,7 @@ import { MOCK_PRESETS } from '../../test/__mocks__/core-war-engine';
 import {
   DEFAULT_RULES,
   RULESET_CORE_SIZE,
+  RULESET_MAX_STEPS,
   RULESET_IDS,
   newSeed,
   rulesFromParams,
@@ -15,7 +16,10 @@ const params = (q: string) => new URLSearchParams(q);
 describe('battle rules', () => {
   it('mirrors the engine presets (the mock is pinned to the real wasm)', () => {
     expect([...RULESET_IDS]).toEqual(Object.keys(MOCK_PRESETS));
-    for (const id of RULESET_IDS) expect(RULESET_CORE_SIZE[id]).toBe(MOCK_PRESETS[id].coreSize);
+    for (const id of RULESET_IDS) {
+      expect(RULESET_CORE_SIZE[id]).toBe(MOCK_PRESETS[id].coreSize);
+      expect(RULESET_MAX_STEPS[id]).toBe(MOCK_PRESETS[id].maxSteps);
+    }
   });
 
   it('defaults to standard with fixed placement', () => {

@@ -15,6 +15,14 @@ export const RULESET_CORE_SIZE: Record<RulesetId, number> = {
   big: 55440,
 };
 
+/** Step limit per preset (a draw if reached). */
+export const RULESET_MAX_STEPS: Record<RulesetId, number> = {
+  nano: 800,
+  tiny: 8000,
+  standard: 80000,
+  big: 500000,
+};
+
 export type Placement =
   /** Warriors evenly spaced from 0 (0 and coreSize / 2). */
   | { kind: 'fixed' }

@@ -157,6 +157,31 @@ describe('useBattle', () => {
       expect(battle().parseError).toBeNull();
     });
 
+    it('knows the step limit before the engine loads and when a battle cannot start', async () => {
+      const { battle } = renderBattle('/battle?ruleset=nano');
+      expect(battle().maxSteps).toBe(800);
+      await waitFor(() => expect(battle().ready).toBe(true));
+      act(() => battle().setRules({ ruleset: 'tiny', placement: { kind: 'targeted', offset: 1 } }));
+      expect(battle().parseError).not.toBeNull();
+      expect(battle().maxSteps).toBe(8000);
+    });
+
+    it('a failed load clears the old battle: selection, warriors, step count', async () => {
+      const { parseWarrior } = await import('core-war-engine');
+      const { battle } = renderBattle();
+      await waitFor(() => expect(battle().ready).toBe(true));
+      act(() => battle().selectCell(5));
+      act(() => battle().stepMany());
+      vi.mocked(parseWarrior).mockImplementationOnce(() => {
+        throw new Error('bad source');
+      });
+      act(() => battle().reset());
+      expect(battle().parseError).toMatch(/bad source/);
+      expect(battle().selectedCell).toBeNull();
+      expect(battle().warriors).toEqual([]);
+      expect(battle().stepCount).toBe(0);
+    });
+
     it('frees the previous battle when a new one loads', async () => {
       const free = vi.spyOn(MatchState.prototype, 'free');
       const { battle } = renderBattle();

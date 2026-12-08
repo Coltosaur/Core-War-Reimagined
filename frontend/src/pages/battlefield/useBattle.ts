@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import init, { parseWarrior, MatchState, type ParsedWarrior } from 'core-war-engine';
 import { createCoreRenderer, type CoreRenderer } from '../../core/coreRenderer';
-import { cellAddressAtPixel, formatCellTooltip } from '../../core/redcodeFormat';
-import { CORE_SIZE } from '../../core/constants';
+import { formatCellTooltip } from '../../core/redcodeFormat';
+import { cellAddressAtPixel, gridGeometry, STANDARD_CORE_SIZE } from '../../core/gridGeometry';
 import { LEGACY_SEAT_URL_PARAMS, SEAT_URL_PARAM } from '../../core/warriorColors';
 import { useWarriorLibrary, type Warrior } from '../../warriors/library';
 import { ONGOING } from './battleResult';
@@ -11,6 +11,8 @@ import type { CellInfo } from './InspectorPanel';
 
 /** Warriors per sandbox battle. */
 const SEATS = 2;
+
+const GEOMETRY = gridGeometry(STANDARD_CORE_SIZE);
 
 function readCellFromMatch(match: MatchState, addr: number): CellInfo {
   return {
@@ -99,7 +101,7 @@ export function useBattle() {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const addr = cellAddressAtPixel(x, y, rect.width, rect.height);
+    const addr = cellAddressAtPixel(GEOMETRY, x, y, rect.width, rect.height);
 
     if (addr < 0) {
       tip.style.display = 'none';
@@ -137,7 +139,7 @@ export function useBattle() {
       const rect = e.currentTarget.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      const addr = cellAddressAtPixel(x, y, rect.width, rect.height);
+      const addr = cellAddressAtPixel(GEOMETRY, x, y, rect.width, rect.height);
       if (addr >= 0) setSelection(addr);
     },
     [setSelection],
@@ -145,7 +147,7 @@ export function useBattle() {
 
   useEffect(() => {
     if (!gridRef.current) return;
-    const renderer = createCoreRenderer(gridRef.current);
+    const renderer = createCoreRenderer(gridRef.current, GEOMETRY);
     rendererRef.current = renderer;
     return () => {
       renderer.destroy();
@@ -182,10 +184,10 @@ export function useBattle() {
       }
       setParseError(null);
 
-      const match = new MatchState(CORE_SIZE, 80_000);
+      const match = new MatchState(STANDARD_CORE_SIZE, 80_000);
       // Engine id = seat, so the engine's winner id is the winning seat.
       parsed.forEach((w, seat) => {
-        match.loadWarrior(seat, w, Math.floor((seat * CORE_SIZE) / parsed.length));
+        match.loadWarrior(seat, w, Math.floor((seat * STANDARD_CORE_SIZE) / parsed.length));
       });
       matchRef.current = match;
       warriorNamesRef.current = parsed.map((w, seat) => w.name() ?? chosen[seat].label);
@@ -348,6 +350,7 @@ export function useBattle() {
     presets,
     userWarriors,
     gridRef,
+    geometry: GEOMETRY,
     tooltipRef,
     play,
     pause,

@@ -7,6 +7,7 @@ import * as useAuthModule from '../../api/useAuth';
 import * as replayModule from './useMatchReplay';
 import type { MatchStartPayload } from './matchPayloads';
 import { authState } from '../../test/helpers/mockAuth';
+import { gridGeometry } from '../../core/gridGeometry';
 import * as matchesApi from '../../api/matches';
 import { ApiError, SessionExpiredError } from '../../api/errors';
 
@@ -66,6 +67,7 @@ function replayState(overrides: Partial<ReturnType<typeof replayModule.useMatchR
     finished: false,
     parseError: null,
     gridRef: () => {},
+    geometry: gridGeometry(8000),
     ...overrides,
   };
 }

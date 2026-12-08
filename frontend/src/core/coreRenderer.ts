@@ -6,7 +6,8 @@
 // visualization approach — it makes bombs visible, shows territory, and
 // distinguishes the Imp's trail from the Dwarf's code.
 //
-// Rendering: an offscreen 100×80 canvas holds one pixel per cell. Each
+// Rendering: an offscreen cols×rows canvas (see gridGeometry) holds one
+// pixel per cell. Each
 // frame, ownership bytes are mapped to RGBA warrior colors via a flat
 // lookup table, written into the canvas's ImageData, then uploaded to a
 // PixiJS texture on a single Sprite scaled up with NEAREST filtering.
@@ -20,7 +21,7 @@ import '@pixi/unsafe-eval';
 import { Application, BaseTexture, Sprite, Texture, SCALE_MODES } from 'pixi.js';
 import { colors, hexToNumber } from '../styles/tokens';
 import { WARRIOR_FILL } from './warriorColors';
-import { CORE_SIZE, GRID_COLS, GRID_ROWS, CELL_SCALE } from './constants';
+import type { GridGeometry } from './gridGeometry';
 
 // Warrior color palette: index = ownership value from the engine.
 // 0 = unowned, 1 = warrior 0, 2 = warrior 1, ...
@@ -50,10 +51,11 @@ export interface CoreRenderer {
   destroy(): void;
 }
 
-export function createCoreRenderer(container: HTMLElement): CoreRenderer {
+export function createCoreRenderer(container: HTMLElement, geometry: GridGeometry): CoreRenderer {
+  const { coreSize, cols, rows, cellScale } = geometry;
   const app = new Application({
-    width: GRID_COLS * CELL_SCALE,
-    height: GRID_ROWS * CELL_SCALE,
+    width: cols * cellScale,
+    height: rows * cellScale,
     backgroundColor: hexToNumber(colors.bg),
     antialias: false,
   });
@@ -61,23 +63,30 @@ export function createCoreRenderer(container: HTMLElement): CoreRenderer {
 
   // Offscreen canvas: one pixel per core cell.
   const offscreen = document.createElement('canvas');
-  offscreen.width = GRID_COLS;
-  offscreen.height = GRID_ROWS;
+  offscreen.width = cols;
+  offscreen.height = rows;
   const ctx = offscreen.getContext('2d')!;
-  const imageData = ctx.createImageData(GRID_COLS, GRID_ROWS);
+  const imageData = ctx.createImageData(cols, rows);
+  // Slots past the last address (a partial last row) stay the page
+  // background, so they read as "not part of the core".
+  const [bgR, bgG, bgB] = rgb(colors.bg);
+  for (let i = coreSize; i < cols * rows; i++) {
+    imageData.data.set([bgR, bgG, bgB, 255], i * 4);
+  }
 
   // PixiJS texture backed by the offscreen canvas.
   const baseTex = BaseTexture.from(offscreen, {
     scaleMode: SCALE_MODES.NEAREST,
   });
   const sprite = new Sprite(new Texture(baseTex));
-  sprite.scale.set(CELL_SCALE);
+  sprite.scale.set(cellScale);
   app.stage.addChild(sprite);
 
   return {
     update(ownership: Uint8Array) {
       const data = imageData.data;
-      for (let i = 0; i < CORE_SIZE; i++) {
+      const n = Math.min(coreSize, ownership.length);
+      for (let i = 0; i < n; i++) {
         // Clamp owner to the palette size to avoid OOB reads.
         const owner = Math.min(ownership[i], WARRIOR_COLORS.length - 1);
         const src = owner * 4;

@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import MatchViewerPage from './MatchViewerPage';
 import * as useAuthModule from '../../api/useAuth';
 import * as replayModule from './useMatchReplay';
-import type { MatchStartPayload } from './useMatchReplay';
+import type { MatchStartPayload } from './matchPayloads';
 import { authState } from '../../test/helpers/mockAuth';
 
 vi.mock('../../api/useAuth');
@@ -16,6 +16,23 @@ const mockUseMatchReplay = vi.mocked(replayModule.useMatchReplay);
 
 const payload: MatchStartPayload = {
   match_id: 'abcdef12-3456-7890-abcd-ef1234567890',
+  players: [
+    { seat: 0, username: 'vale', warrior_source: 'MOV 0, 1', start: 0 },
+    { seat: 1, username: 'orion', warrior_source: 'MOV 0, 1', start: 4000 },
+  ],
+  core_size: 8000,
+  max_steps: 80000,
+  steps_taken: 1234,
+  outcome: 'win',
+  winner_seat: 0,
+  playback_start_time_ms: 0,
+  steps_per_sec: 5000,
+};
+
+// What a pre-#121 frontend saved into router state (history survives
+// reloads across a deploy).
+const legacyPayload = {
+  match_id: payload.match_id,
   red_username: 'vale',
   blue_username: 'orion',
   red_warrior_source: 'MOV 0, 1',
@@ -28,7 +45,7 @@ const payload: MatchStartPayload = {
   result: 'red_win',
   playback_start_time_ms: 0,
   steps_per_sec: 5000,
-};
+} as unknown as MatchStartPayload;
 
 function replayState(overrides: Partial<ReturnType<typeof replayModule.useMatchReplay>> = {}) {
   return {
@@ -109,6 +126,25 @@ describe('MatchViewerPage', () => {
     renderViewer({ matchStart: payload });
     expect(screen.getByRole('status')).toHaveTextContent('Victory!');
     expect(screen.getByRole('status')).toHaveTextContent('1,234 steps');
+  });
+
+  it('replays history saved in the legacy red/blue shape', () => {
+    mockUseMatchReplay.mockReturnValue(replayState({ finished: true }));
+    renderViewer({ matchStart: legacyPayload });
+    expect(screen.getByRole('status')).toHaveTextContent('Victory!');
+    // The replay hook receives the normalized, seated payload.
+    const calls = mockUseMatchReplay.mock.calls;
+    const passed = calls[calls.length - 1]?.[0];
+    expect(
+      passed?.players.map((p: { seat: number; username: string; start: number }) => [
+        p.seat,
+        p.username,
+        p.start,
+      ]),
+    ).toEqual([
+      [0, 'vale', 0],
+      [1, 'orion', 4000],
+    ]);
   });
 
   it('Play Again returns to the lobby and re-queues', async () => {

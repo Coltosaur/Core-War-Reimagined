@@ -14,8 +14,7 @@ describe('WarriorSelector', () => {
     render(
       <MemoryRouter>
         <WarriorSelector
-          redId="preset:imp"
-          blueId="server:abc"
+          warriorIds={['preset:imp', 'server:abc']}
           presets={[imp]}
           userWarriors={[mine]}
           onPickChange={vi.fn()}

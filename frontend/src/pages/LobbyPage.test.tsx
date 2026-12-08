@@ -227,6 +227,24 @@ describe('LobbyPage — match result card', () => {
     expect(screen.getByText('vale vs orion')).toBeInTheDocument();
   });
 
+  it('reads the seated (#121) result shape', async () => {
+    const user = userEvent.setup();
+    renderLobby();
+    await user.click(screen.getByRole('button', { name: /find match/i }));
+    currentSocket._fire('match:result', {
+      match_id: 'm1',
+      players: [
+        { seat: 0, username: 'vale', rating_before: 1200, rating_after: 1216 },
+        { seat: 1, username: 'orion', rating_before: 1200, rating_after: 1184 },
+      ],
+      steps_taken: 1234,
+      outcome: 'win',
+      winner_seat: 0,
+    });
+    expect(await screen.findByText('Victory!')).toHaveStyle({ color: 'var(--blood-light)' });
+    expect(screen.getByText('vale vs orion')).toBeInTheDocument();
+  });
+
   it('shows a draw in violet', async () => {
     await showResult('tie');
     expect(await screen.findByText('Draw')).toHaveStyle({ color: 'var(--violet)' });
@@ -237,6 +255,30 @@ describe('LobbyPage — match result card', () => {
     await showResult('red_win');
     expect(await screen.findByText('Victory!')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /play again/i }));
+    expect(screen.getByLabelText(/choose your warrior/i)).toBeInTheDocument();
+  });
+});
+
+describe('LobbyPage — match:error', () => {
+  it('drops back to the picker with the server message', async () => {
+    const user = userEvent.setup();
+    renderLobby();
+    await user.click(screen.getByRole('button', { name: /find match/i }));
+    currentSocket._fire('match:found', {
+      match_id: 'm1',
+      players: [
+        { seat: 0, username: 'vale', warrior_id: 'a' },
+        { seat: 1, username: 'orion', warrior_id: 'b' },
+      ],
+    });
+    expect(await screen.findByText('Match Found!')).toBeInTheDocument();
+
+    currentSocket._fire('match:error', {
+      match_id: 'm1',
+      error: 'The match could not be completed. No rating change was made.',
+    });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not be completed/);
     expect(screen.getByLabelText(/choose your warrior/i)).toBeInTheDocument();
   });
 });

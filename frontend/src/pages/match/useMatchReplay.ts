@@ -1,22 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import init, { parseWarrior, MatchState } from 'core-war-engine';
 import { createCoreRenderer, type CoreRenderer } from '../../core/coreRenderer';
+import type { MatchStartPayload } from './matchPayloads';
 
-export type MatchStartPayload = {
-  match_id: string;
-  red_username: string;
-  blue_username: string;
-  red_warrior_source: string;
-  blue_warrior_source: string;
-  core_size: number;
-  max_steps: number;
-  red_start: number;
-  blue_start: number;
-  steps_taken: number;
-  result: string;
-  playback_start_time_ms: number;
-  steps_per_sec: number;
-};
+export type { MatchStartPayload } from './matchPayloads';
 
 export type WarriorState = {
   name: string;
@@ -90,16 +77,16 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
     init().then(() => {
       if (cancelled) return;
       try {
-        const w1 = parseWarrior(payload.red_warrior_source);
-        const w2 = parseWarrior(payload.blue_warrior_source);
         const match = new MatchState(payload.core_size, payload.max_steps);
-        match.loadWarrior(0, w1, payload.red_start);
-        match.loadWarrior(1, w2, payload.blue_start);
+        const names: string[] = [];
+        // Engine id = seat, so the engine's winner id is the winning seat.
+        for (const player of payload.players) {
+          const warrior = parseWarrior(player.warrior_source);
+          match.loadWarrior(player.seat, warrior, player.start);
+          names.push(warrior.name() ?? player.username);
+        }
         matchRef.current = match;
-        warriorNamesRef.current = [
-          w1.name() ?? payload.red_username,
-          w2.name() ?? payload.blue_username,
-        ];
+        warriorNamesRef.current = names;
         if (rendererRef.current) {
           rendererRef.current.update(match.coreOwnership());
         }

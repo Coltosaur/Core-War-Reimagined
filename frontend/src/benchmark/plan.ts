@@ -6,8 +6,8 @@
  * count)`), so any split adds up to exactly the single-run result.
  */
 
-/** A slice of rounds against one opponent, run by one worker call. */
-export type Job = { opponent: number; start: number; count: number };
+/** A slice of rounds of one warrior against one opponent: one worker call. */
+export type Job = { warrior: number; opponent: number; start: number; count: number };
 
 export type Tally = { wins: number; ties: number; losses: number };
 
@@ -15,16 +15,23 @@ export type Tally = { wins: number; ties: number; losses: number };
 export const DEFAULT_CHUNK = 10;
 
 /**
- * Every (opponent, round range) job. Ordered round-chunk first, so every
- * opponent's row fills in at about the same rate instead of one at a time.
+ * Every (warrior, opponent, round range) job. Ordered round-chunk first, so
+ * every row fills in at about the same rate instead of one at a time.
+ * `warriors` defaults to the single benchmarked warrior, index 0.
  */
-export function planJobs(opponents: number[], rounds: number, chunk = DEFAULT_CHUNK): Job[] {
+export function planJobs(
+  opponents: number[],
+  rounds: number,
+  { chunk = DEFAULT_CHUNK, warriors = [0] }: { chunk?: number; warriors?: number[] } = {},
+): Job[] {
   if (!Number.isInteger(rounds) || rounds < 1) throw new Error(`invalid round count ${rounds}`);
   if (!Number.isInteger(chunk) || chunk < 1) throw new Error(`invalid chunk size ${chunk}`);
   const jobs: Job[] = [];
   for (let start = 0; start < rounds; start += chunk) {
     const count = Math.min(chunk, rounds - start);
-    for (const opponent of opponents) jobs.push({ opponent, start, count });
+    for (const warrior of warriors) {
+      for (const opponent of opponents) jobs.push({ warrior, opponent, start, count });
+    }
   }
   return jobs;
 }

@@ -443,9 +443,14 @@ for uncommitted changes) and recorded in `.backend-image-tag`, so
 
 **Automatic rollback (#187).** A CI deploy whose backend doesn't come up
 healthy (crash at startup, bad config, network aliases that can't be
-repaired, health check timing out after 60s) puts the previous tag back in
-`.backend-image-tag`, restarts the backend on it, and waits for it to be
-healthy. The job is still marked **failed**, and its log ends with one of:
+repaired, health check timing out after 60s) rolls back to the **last tag
+that deployed healthy** (`~/corewar/.backend-image-tag.good`, written only
+after a passing health check, so a cancelled or timed-out deploy is never
+the target) **and the config it ran with**: the workflow syncs the compose
+file, Caddyfile and `compose.sh` into `~/corewar/.incoming/`, and the
+script keeps the replaced copies in `~/corewar/.previous/` and puts them
+back. It restarts on that tag and waits for it to be healthy. The job is
+still marked **failed**, and its log ends with one of:
 
 - `Rolled back: <prev> is running and healthy.` Production is fine on the
   old image. Fix the new one and deploy again.
@@ -456,7 +461,10 @@ healthy. The job is still marked **failed**, and its log ends with one of:
   steps below.
 
 A failed **migration** never gets this far: it stops the deploy before
-anything is restarted, with the old backend still serving (§9b). The logic
+anything is restarted, with the old backend still serving (§9b), and puts
+the old config files back. `./deploy/deploy.sh` (manual deploy) doesn't
+touch `.backend-image-tag.good`, so after a manual deploy the rollback
+target is still the last CI deploy that passed its health check. The logic
 is `deploy/remote-deploy.sh`; `deploy/test/remote-deploy.test.sh` tests it
 (CI job "Deploy scripts"). Images from before #77 run migrations
 themselves and refuse a newer schema, so a rollback onto one of those

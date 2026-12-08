@@ -155,15 +155,16 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$KNOWN_HOSTS" >> ~/.ssh/known_hosts
 
-      - name: Sync compose + Caddyfile + deploy scripts to droplet
-        # No --delete: we don't want to nuke .env.production on the
-        # destination, and the only files we push are listed explicitly
-        # anyway. deploy/compose.sh lands as ~/corewar/compose.sh, and
-        # deploy/remote-deploy.sh as ~/corewar/remote-deploy.sh.
+      - name: Sync config + deploy script to droplet
+        # The config lands in ~/corewar/.incoming/, not over the live files:
+        # remote-deploy.sh installs it, keeping the old copies so a rollback
+        # can restore them along with the old image (#187). The script itself
+        # goes straight to ~/corewar/. No --delete: only listed files move,
+        # and .env.production on the droplet is never touched.
         run: |
-          rsync -azh \
-            docker-compose.prod.yml Caddyfile deploy/compose.sh deploy/remote-deploy.sh \
-            "${{ secrets.DROPLET_USER }}@${{ secrets.DROPLET_HOST }}:~/corewar/"
+          dest="${{ secrets.DROPLET_USER }}@${{ secrets.DROPLET_HOST }}:~/corewar"
+          rsync -azh docker-compose.prod.yml Caddyfile deploy/compose.sh "$dest/.incoming/"
+          rsync -azh deploy/remote-deploy.sh "$dest/"
 
       - name: Pull image + migrate + restart stack + verify health (rolls back on failure)
         env:

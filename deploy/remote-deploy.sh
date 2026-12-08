@@ -5,11 +5,14 @@
 #
 #     BACKEND_IMAGE_TAG=master-<sha> bash ~/corewar/remote-deploy.sh
 #
-# Steps: pull the image, run migrations (#77), record the tag, restart the
-# stack, repair dropped network aliases (#186), wait for the backend to be
-# healthy. If anything after the migration fails, it rolls back to the
-# image that was running before (#187), and still exits non-zero, so a
-# failed deploy is never reported as a success.
+# Steps: install the new config (compose file, Caddyfile, compose.sh) that
+# the workflow put in ~/corewar/.incoming/, keeping the old copies in
+# .previous/; pull the image; run migrations (#77); record the tag; restart
+# the stack; repair dropped network aliases (#186); wait for the backend to
+# be healthy. If anything after the migration fails, it rolls back (#187)
+# to the last image that deployed healthy AND the config it ran with, and
+# still exits non-zero, so a failed deploy is never reported as a success.
+# A failed migration restores the config and stops, old backend serving.
 #
 # It lives in a file rather than inline in the workflow so it can be tested:
 # deploy/test/remote-deploy.test.sh runs it against stub `docker` and
@@ -35,10 +38,47 @@ if [[ ! -f .env.production ]]; then
 fi
 
 NEW_TAG="$BACKEND_IMAGE_TAG"
-# The tag that was running before this deploy: the rollback target. Every
-# deploy that got this far wrote it, so it names an image the current
-# schema accepts. Empty on the very first deploy.
-PREV_TAG="$(cat .backend-image-tag 2>/dev/null || true)"
+# The rollback target: the last tag that deployed healthy. Written only
+# after the health check passes, so a deploy that was cancelled or timed
+# out mid-way (leaving .backend-image-tag naming an image that never got
+# healthy) can't become the next rollback target. Deploys from before
+# .backend-image-tag.good existed fall back to .backend-image-tag. Empty
+# on the very first deploy.
+PREV_TAG="$(cat .backend-image-tag.good 2>/dev/null || cat .backend-image-tag 2>/dev/null || true)"
+
+# Config files the workflow syncs into .incoming/ (the live copies stay
+# untouched until install_config, so a rollback can put them back).
+CONFIG_FILES=(docker-compose.prod.yml Caddyfile compose.sh)
+CONFIG_SWAPPED=""
+
+install_config() {
+    local f
+    if [[ ! -d .incoming ]]; then
+        echo "==> No new config in .incoming/; keeping the current files"
+        return 0
+    fi
+    rm -rf .previous
+    mkdir .previous
+    for f in "${CONFIG_FILES[@]}"; do
+        if [[ -f "$f" ]]; then cp -p "$f" .previous/; fi
+    done
+    for f in "${CONFIG_FILES[@]}"; do
+        if [[ -f ".incoming/$f" ]]; then mv ".incoming/$f" "$f"; fi
+    done
+    chmod 755 compose.sh
+    rm -rf .incoming
+    CONFIG_SWAPPED=1
+    echo "==> Installed new config (old copies in .previous/)"
+}
+
+restore_config() {
+    local f
+    [[ -n "$CONFIG_SWAPPED" ]] || return 0
+    for f in "${CONFIG_FILES[@]}"; do
+        if [[ -f ".previous/$f" ]]; then cp -p ".previous/$f" "$f"; fi
+    done
+    echo "==> Restored the previous config (compose file, Caddyfile, compose.sh)"
+}
 
 echo "==> Deploying backend at tag ${NEW_TAG} (previous: ${PREV_TAG:-none})"
 # compose.sh passes an explicit BACKEND_IMAGE_TAG through (shell env wins
@@ -47,31 +87,39 @@ export BACKEND_IMAGE_TAG
 
 # Lists the services whose container lacks its service-name alias on the
 # app network (all services, or the ones named). See restart_stack for why
-# this happens.
+# this happens. Returns non-zero if compose itself fails, so a broken
+# config can't read as "nothing missing".
 missing_aliases() {
-    local svc id aliases svcs=("$@") missing=()
+    local svc out aliases svcs=("$@") ids missing=()
     if [[ ${#svcs[@]} -eq 0 ]]; then
-        mapfile -t svcs < <(./compose.sh config --services)
+        out=$(./compose.sh config --services) || return 1
+        mapfile -t svcs <<<"$out"
+        [[ -n "${svcs[*]}" ]] || return 1
     fi
     for svc in "${svcs[@]}"; do
-        id=$(./compose.sh ps -aq "$svc")
-        aliases=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{join .Aliases " "}} {{end}}' "$id" 2>/dev/null || true)
-        [[ " $aliases " == *" $svc "* ]] || missing+=("$svc")
+        out=$(./compose.sh ps -aq "$svc") || return 1
+        # ps -a can list a leftover container (e.g. from an interrupted
+        # recreate) as well; inspect each id, not one id-with-a-newline.
+        mapfile -t ids <<<"$out"
+        aliases=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{join .Aliases " "}} {{end}}' "${ids[@]}" 2>/dev/null || true)
+        [[ " ${aliases//$'\n'/ } " == *" $svc "* ]] || missing+=("$svc")
     done
     echo "${missing[*]}"
 }
 
 # Waits for the backend's health check. Returns non-zero on timeout.
+# Always checks at least once (and once more at the deadline).
 wait_healthy() {
     local state end=$((SECONDS + HEALTH_TIMEOUT))
     echo "==> Waiting up to ${HEALTH_TIMEOUT}s for backend to be healthy"
-    while [[ $SECONDS -lt $end ]]; do
+    while true; do
         state=$(docker inspect -f '{{.State.Health.Status}}' "$BACKEND_CONTAINER" 2>/dev/null || echo "starting")
         if [[ "$state" == "healthy" ]]; then
             echo "==> Backend healthy"
             return 0
         fi
         echo "    backend state: $state"
+        [[ $SECONDS -lt $end ]] || break
         sleep "$POLL_SECONDS"
     done
     echo "ERROR: backend did not become healthy within ${HEALTH_TIMEOUT}s" >&2
@@ -126,6 +174,8 @@ restart_stack() {
     wait_healthy
 }
 
+install_config
+
 echo "==> Pulling backend image"
 ./compose.sh pull backend
 
@@ -149,6 +199,7 @@ fi
 # the migrator swallowed the rest of it.
 if ! ./compose.sh run --rm --no-deps -T backend core-war-migrate </dev/null; then
     echo "ERROR: migrations failed; the previous backend is still running" >&2
+    restore_config
     exit 1
 fi
 
@@ -159,6 +210,7 @@ fi
 printf '%s\n' "$NEW_TAG" > .backend-image-tag
 
 if restart_stack; then
+    printf '%s\n' "$NEW_TAG" > .backend-image-tag.good
     ./compose.sh ps
     docker image prune -f
     exit 0
@@ -167,7 +219,9 @@ fi
 echo "==> Deploy of ${NEW_TAG} failed. Backend logs:" >&2
 ./compose.sh logs --tail 80 backend >&2 || true
 
-# Roll back (#187). The previous image starts against the schema this
+# Roll back (#187): the last healthy tag, with the config files it ran
+# with (a release may change both together). The previous image starts
+# against the schema this
 # deploy may have migrated forward: since #77 the server accepts a newer
 # schema, and migrations are additive, so that's safe. Images from before
 # #77 can't do that, so the first rollback across that line can fail; it
@@ -182,6 +236,7 @@ if [[ "$PREV_TAG" == "$NEW_TAG" ]]; then
 fi
 
 echo "==> Rolling back to ${PREV_TAG}"
+restore_config
 printf '%s\n' "$PREV_TAG" > .backend-image-tag
 BACKEND_IMAGE_TAG="$PREV_TAG"
 export BACKEND_IMAGE_TAG

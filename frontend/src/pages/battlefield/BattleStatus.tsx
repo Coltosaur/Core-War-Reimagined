@@ -8,6 +8,8 @@ type WarriorStatus = { name: string; alive: boolean; procs: number };
 type Props = {
   ready: boolean;
   stepCount: number;
+  /** The ruleset's step limit (a draw if reached). */
+  maxSteps: number;
   warriors: WarriorStatus[];
   resultCode: number;
   resultWinner: number;
@@ -42,6 +44,7 @@ function ResultBanner({
 export default function BattleStatus({
   ready,
   stepCount,
+  maxSteps,
   warriors,
   resultCode,
   resultWinner,
@@ -52,7 +55,9 @@ export default function BattleStatus({
 
   return (
     <div className={styles.status}>
-      <div>Steps: {stepCount.toLocaleString()} / 80,000</div>
+      <div>
+        Steps: {stepCount.toLocaleString()} / {maxSteps.toLocaleString()}
+      </div>
       <div className={styles.warriors}>
         {warriors.map((w, i) => (
           <span key={i} style={{ color: warriorText(i) }}>

@@ -15,12 +15,20 @@ function renderStatus(resultCode: number, resultWinner = -1) {
     <BattleStatus
       ready
       stepCount={1234}
+      maxSteps={8000}
       warriors={warriors}
       resultCode={resultCode}
       resultWinner={resultWinner}
     />,
   );
 }
+
+describe('BattleStatus step counter', () => {
+  it("shows the ruleset's step limit", () => {
+    renderStatus(ONGOING);
+    expect(screen.getByText('Steps: 1,234 / 8,000')).toBeInTheDocument();
+  });
+});
 
 describe('BattleStatus result banner', () => {
   it('is absent while the battle is ongoing', () => {

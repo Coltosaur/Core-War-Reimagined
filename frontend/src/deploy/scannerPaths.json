@@ -66,6 +66,7 @@
   "realRoutes": [
     "/",
     "/battle",
+    "/benchmark",
     "/builder",
     "/learn",
     "/leaderboard",

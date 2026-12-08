@@ -1,0 +1,101 @@
+/*
+ * Benchmark (#199): settings, then a results table. Five narrow numeric
+ * columns plus the name fit at 375px; names wrap rather than widen.
+ */
+.page {
+  max-width: 50rem;
+  margin-inline: auto;
+  padding: var(--space-6) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.title {
+  margin: 0;
+  color: var(--blood-light);
+  font-size: var(--fs-600);
+  letter-spacing: 0.08em;
+}
+
+.hint {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.opponents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.opponents legend {
+  margin-bottom: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-100);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.progress {
+  width: 100%;
+  accent-color: var(--blood-light);
+}
+
+.summary {
+  margin: 0;
+  font-weight: 600;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th {
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text-dim);
+  font-size: var(--fs-100);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-align: right;
+  text-transform: uppercase;
+}
+
+.table td {
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Numbers shrink to their content; the name takes the rest of the width. */
+.table th,
+.table td {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.table .name {
+  width: auto;
+  min-width: 6rem;
+  white-space: normal;
+  text-align: left;
+  font-weight: 600;
+  overflow-wrap: break-word;
+}
+
+.table .rowError {
+  white-space: normal;
+  color: var(--text-dim);
+  font-style: italic;
+  text-align: left;
+}

@@ -46,6 +46,12 @@ export default defineConfig({
       allow: ['..'],
     },
   },
+  worker: {
+    // Benchmark workers (#199) import the wasm-pack output, which finds its
+    // .wasm through import.meta.url: only ES-module workers have that (the
+    // default 'iife' format doesn't).
+    format: 'es',
+  },
   optimizeDeps: {
     // The wasm-pack output uses import.meta.url to locate the .wasm file.
     // Vite's dep optimizer (esbuild) can't handle this, so we exclude

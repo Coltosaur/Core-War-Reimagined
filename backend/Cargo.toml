@@ -8,6 +8,10 @@ default-run = "core-war-backend"
 dev-fixtures = []
 
 [[bin]]
+name = "core-war-migrate"
+path = "src/bin/migrate.rs"
+
+[[bin]]
 name = "seed-test-users"
 path = "src/bin/seed_test_users.rs"
 required-features = ["dev-fixtures"]

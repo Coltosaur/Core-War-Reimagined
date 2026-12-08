@@ -51,6 +51,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::bench;
 use crate::config::{MatchConfig, Placement, Preset};
+use crate::evolve;
 use crate::parser::ParsedWarrior;
 use crate::vm::{MatchResult, MatchState};
 use crate::Instruction;
@@ -521,4 +522,72 @@ fn js_round(v: f64, what: &str) -> Result<u32, JsValue> {
             u32::MAX
         )))
     }
+}
+
+// ─── Evolution (#200) ───────────────────────────────────────────────
+
+/// Largest population the wasm API will build: well past any useful
+/// browser run, small enough that a stray number can't exhaust memory.
+const MAX_POPULATION: u32 = 10_000;
+
+/// The first generation as Redcode sources: `size` random warriors, or,
+/// given `fromSource`, that warrior (fitted to the ruleset) plus mutants.
+#[wasm_bindgen(js_name = "evolveInitial")]
+pub fn evolve_initial(
+    config: &WasmMatchConfig,
+    size: f64,
+    seed: f64,
+    from_source: Option<String>,
+) -> Result<Vec<String>, JsValue> {
+    let size = js_round(size, "size")?;
+    if size == 0 || size > MAX_POPULATION {
+        return Err(JsValue::from_str(&format!(
+            "population size must be between 1 and {MAX_POPULATION}"
+        )));
+    }
+    let from = from_source
+        .map(|s| crate::parse_warrior(&s))
+        .transpose()
+        .map_err(|e| JsValue::from_str(&format!("starting warrior: {e}")))?;
+    let pop =
+        evolve::initial_population(&config.inner, size as usize, js_seed(seed)?, from.as_ref());
+    Ok(pop.iter().map(ParsedWarrior::to_redcode).collect())
+}
+
+/// The next generation as Redcode sources. `fitness[i]` scores
+/// `sources[i]` (higher is better); the `elite` best come first, unchanged.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen(js_name = "evolveNext")]
+pub fn evolve_next(
+    config: &WasmMatchConfig,
+    sources: Vec<String>,
+    fitness: Vec<f64>,
+    seed: f64,
+    elite: f64,
+    tournament: f64,
+    mutation_rate: f64,
+    crossover_rate: f64,
+) -> Result<Vec<String>, JsValue> {
+    let population = sources
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            crate::parse_warrior(s).map_err(|e| JsValue::from_str(&format!("warrior {i}: {e}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let params = evolve::EvolveParams {
+        elite: js_round(elite, "elite")? as usize,
+        tournament: js_round(tournament, "tournament")? as usize,
+        mutation_rate,
+        crossover_rate,
+    };
+    let next = evolve::next_generation(
+        &population,
+        &fitness,
+        &params,
+        &config.inner,
+        js_seed(seed)?,
+    )
+    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(next.iter().map(ParsedWarrior::to_redcode).collect())
 }

@@ -3,7 +3,11 @@ import type { CSSProperties } from 'react';
 /** The standard '94 core size: the default ruleset and every rated match. */
 export const STANDARD_CORE_SIZE = 8000;
 
-/** The width, in pixels, the grid canvas renders at before CSS scales it. */
+/**
+ * The widest the grid canvas renders, in pixels. Matches the CSS max-width,
+ * so CSS only ever scales the canvas up or keeps it (never shrinks it into
+ * uneven 2-or-3-pixel cells).
+ */
 const TARGET_RENDER_PX = 700;
 
 /** How a core of `coreSize` cells is laid out on screen. */
@@ -28,7 +32,7 @@ export function gridGeometry(coreSize: number): GridGeometry {
   }
   const cols = Math.ceil(Math.sqrt((coreSize * 5) / 4));
   const rows = Math.ceil(coreSize / cols);
-  const cellScale = Math.max(1, Math.round(TARGET_RENDER_PX / cols));
+  const cellScale = Math.max(1, Math.floor(TARGET_RENDER_PX / cols));
   return { coreSize, cols, rows, cellScale };
 }
 

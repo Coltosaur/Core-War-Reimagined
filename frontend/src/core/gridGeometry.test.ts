@@ -28,6 +28,8 @@ describe('gridGeometry', () => {
       expect(g.cols * g.rows).toBeGreaterThanOrEqual(size);
       expect(g.cols * (g.rows - 1)).toBeLessThan(size);
       expect(g.cellScale).toBeGreaterThanOrEqual(1);
+      // Never wider than the 700px CSS max (unless a cell is already 1px).
+      if (g.cols <= 700) expect(g.cols * g.cellScale).toBeLessThanOrEqual(700);
     }
   });
 

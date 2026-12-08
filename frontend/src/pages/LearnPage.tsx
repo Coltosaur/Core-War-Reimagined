@@ -247,9 +247,11 @@ bomb    DAT.F  #0, #0`}</pre>
       </ol>
       <p>
         Because {STANDARD_CORE_SIZE.toLocaleString()} is a multiple of 4, the bombs land on every
-        fourth cell all the way round the core and line up exactly when they wrap, so they never
-        drift onto the Dwarf&apos;s own code. Any enemy four or more instructions long has a cell
-        under a bomb, and any process that steps on one of those DATs dies. Simple, slow, effective.
+        fourth cell all the way round the core and line up exactly when they wrap, so they never hit
+        the Dwarf&apos;s three-instruction loop (once per lap a bomb lands on <code>bomb</code>{' '}
+        itself, which only copies the DAT onto itself). Any enemy four or more instructions long has
+        a cell under a bomb, and any process that steps on one of those DATs dies. Simple, slow,
+        effective.
       </p>
 
       <h2 className={styles.section}>7. Three classic strategies</h2>

@@ -50,6 +50,12 @@ describe('normalizeMatchStart', () => {
     expect(normalizeMatchStart(legacyStart)).toEqual(normalizeMatchStart(seatedStart));
   });
 
+  it('rejects a core size the grid cannot lay out', () => {
+    for (const core_size of [0, -8000, 80.5]) {
+      expect(normalizeMatchStart({ ...seatedStart, core_size })).toBeNull();
+    }
+  });
+
   it('passes the ruleset through, and omits it for legacy payloads', () => {
     expect(normalizeMatchStart({ ...seatedStart, ruleset: 'tiny' })?.ruleset).toBe('tiny');
     expect(normalizeMatchStart(legacyStart)).not.toHaveProperty('ruleset');

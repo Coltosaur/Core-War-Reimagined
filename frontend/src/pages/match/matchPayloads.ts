@@ -133,7 +133,10 @@ export function normalizeMatchStart(raw: RawStart): MatchStartPayload | null {
     raw;
   if (
     !match_id ||
+    // The grid is laid out from it during render: reject what it can't use.
     core_size === undefined ||
+    !Number.isInteger(core_size) ||
+    core_size < 1 ||
     max_steps === undefined ||
     steps_taken === undefined ||
     playback_start_time_ms === undefined ||

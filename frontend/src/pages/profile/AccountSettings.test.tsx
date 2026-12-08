@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockedFunction } from 'vitest';
 import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import AccountSettings from './AccountSettings';
 import * as accountApi from '../../api/account';
 import * as useAuthModule from '../../api/useAuth';
@@ -23,7 +24,7 @@ beforeEach(() => {
   mockUseAuth.mockReturnValue(
     authState({ user: { user_id: 'u1', username: 'vale' }, logout: logoutSpy }),
   );
-  mockGetAccount.mockResolvedValue({ email: 'vale@example.com' });
+  mockGetAccount.mockResolvedValue({ email: 'vale@example.com', ai_enabled: false });
 });
 
 afterEach(() => {
@@ -119,7 +120,7 @@ describe('<AccountSettings /> change-password form', () => {
   });
 
   it('renders "Not set" when the account has no email on file', async () => {
-    mockGetAccount.mockResolvedValue({ email: null });
+    mockGetAccount.mockResolvedValue({ email: null, ai_enabled: false });
     render(<AccountSettings />);
     await waitFor(() => {
       expect(screen.getByTestId('account-email')).toHaveTextContent(/not set/i);
@@ -135,5 +136,45 @@ describe('<AccountSettings /> change-password form', () => {
 
     await user.click(screen.getByRole('button', { name: /log out/i }));
     expect(logoutSpy).toHaveBeenCalled();
+  });
+});
+
+describe('<AccountSettings /> AI section (#201)', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+
+  it('is absent unless the account has AI enabled', async () => {
+    render(<AccountSettings />);
+    await waitFor(() =>
+      expect(screen.getByTestId('account-email')).toHaveTextContent('vale@example.com'),
+    );
+    expect(screen.queryByRole('heading', { name: 'AI' })).toBeNull();
+    expect(screen.queryByLabelText(/anthropic api key/i)).toBeNull();
+  });
+
+  it('saves the key in this browser only, then offers to forget it', async () => {
+    mockGetAccount.mockResolvedValue({ email: 'vale@example.com', ai_enabled: true });
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <AccountSettings />
+      </MemoryRouter>,
+    );
+    const input = await screen.findByLabelText('Anthropic API key');
+    await user.type(input, 'sk-ant-api03-secretsecret');
+    await user.click(screen.getByRole('button', { name: 'Save key' }));
+
+    expect(sessionStorage.getItem('corewar.anthropicApiKey')).toBe('sk-ant-api03-secretsecret');
+    expect(localStorage.getItem('corewar.anthropicApiKey')).toBeNull();
+    expect(screen.getByText('sk-ant-…cret')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue(/secret/)).toBeNull();
+    // Saving the key made no request to our API beyond loading the account.
+    expect(mockChangePassword).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Forget key' }));
+    expect(sessionStorage.getItem('corewar.anthropicApiKey')).toBeNull();
+    expect(screen.getByLabelText('Anthropic API key')).toBeInTheDocument();
   });
 });

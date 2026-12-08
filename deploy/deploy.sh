@@ -44,13 +44,18 @@ echo "==> Syncing $REPO_ROOT -> $TARGET:~/$REMOTE_PATH/"
 # copy on the droplet. Real .env files are excluded so secrets never
 # leave the laptop — and excluded files are not deleted by --delete
 # either, so the droplet's .env.production survives redeploys. The same
-# goes for /compose.sh and /.backend-image-tag, which CI puts at the top
-# of ~/corewar/ and the remote step below rewrites.
+# goes for /compose.sh, /remote-deploy.sh, /.backend-image-tag(.good) and
+# the /.incoming + /.previous config dirs, which CI keeps at the top of
+# ~/corewar/ (the remote step below rewrites compose.sh and the tag).
 rsync -azh --delete \
     --include '.env.production.example' \
     --exclude '.env' \
     --exclude '.env.*' \
     --exclude '/compose.sh' \
+    --exclude '/remote-deploy.sh' \
+    --exclude '/.backend-image-tag.good' \
+    --exclude '/.incoming' \
+    --exclude '/.previous' \
     --exclude '/.backend-image-tag' \
     --exclude '.git' \
     --exclude '.github' \

@@ -26,6 +26,7 @@ class FakeWorker implements WorkerLike {
     }
     if (this.hang) return;
     const weak = this.opponents[m.job.opponent].includes('weak');
+    expect(m.job.warrior).toBe(0);
     const n = m.job.count;
     this.reply({ type: 'result', job: m.job, wins: weak ? n : 0, ties: weak ? 0 : n, losses: 0 });
   }

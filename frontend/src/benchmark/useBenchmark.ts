@@ -139,11 +139,11 @@ export function useBenchmark(createWorker: () => WorkerLike = defaultWorker) {
           init: {
             type: 'init',
             ruleset: req.ruleset,
-            warrior: req.warrior.source,
+            warriors: [req.warrior.source],
             opponents: playable.map((i) => req.opponents[i].source),
             seed: runSeed,
           },
-          onProgress: (opponent, tally, jobsDone) => {
+          onProgress: (_warrior, opponent, tally, jobsDone) => {
             if (!current()) return;
             const row = playable[opponent];
             setRows((prev) => prev.map((r, i) => (i === row ? { ...r, tally } : r)));

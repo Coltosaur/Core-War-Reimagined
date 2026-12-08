@@ -1,6 +1,11 @@
 /**
  * Runs benchmark jobs across a pool of workers (#199). Jobs are handed out
  * one at a time as workers finish, so a slow job never holds up the others.
+ *
+ * With `keepAlive`, a run that finishes leaves its workers running, so the
+ * caller can start the next run on them with a new `init` (evolution sends
+ * one per generation, #200) instead of paying for fresh wasm workers. A
+ * failed or cancelled run always terminates them.
  */
 import { addTally, emptyTally, type Job, type Tally } from './plan';
 import type { FromWorker, ToWorker } from './protocol';
@@ -13,9 +18,12 @@ export type WorkerLike = {
   onerror: ((e: ErrorEvent) => void) | null;
 };
 
+/** `tallies[warrior][opponent]`, sized by the init's two source lists. */
+export type TallyGrid = Tally[][];
+
 export type PoolRun = {
-  /** Tallies per opponent index once every job is done. */
-  done: Promise<Map<number, Tally>>;
+  /** Every (warrior, opponent) tally once every job is done. */
+  done: Promise<TallyGrid>;
   /** Stop now: workers are terminated and `done` rejects with CancelledError. */
   cancel(): void;
 };
@@ -31,42 +39,46 @@ export function runPool(opts: {
   workers: WorkerLike[];
   init: Extract<ToWorker, { type: 'init' }>;
   jobs: Job[];
-  /** Called after each job with that opponent's running tally. */
-  onProgress?: (opponent: number, tally: Tally, jobsDone: number) => void;
+  /** Called after each job with that pairing's running tally. */
+  onProgress?: (warrior: number, opponent: number, tally: Tally, jobsDone: number) => void;
+  /** Leave the workers running when the run succeeds. */
+  keepAlive?: boolean;
 }): PoolRun {
-  const { workers, init, jobs, onProgress } = opts;
-  const tallies = new Map<number, Tally>();
-  for (const j of jobs) tallies.set(j.opponent, emptyTally());
+  const { workers, init, jobs, onProgress, keepAlive = false } = opts;
+  const tallies: TallyGrid = init.warriors.map(() => init.opponents.map(() => emptyTally()));
   let next = 0;
   let finished = 0;
   let settled = false;
-  let resolve!: (t: Map<number, Tally>) => void;
+  let resolve!: (t: TallyGrid) => void;
   let reject!: (e: Error) => void;
-  const done = new Promise<Map<number, Tally>>((res, rej) => {
+  const done = new Promise<TallyGrid>((res, rej) => {
     resolve = res;
     reject = rej;
   });
 
-  const stop = () => {
+  const stop = (terminate: boolean) => {
     settled = true;
     for (const w of workers) {
       w.onmessage = null;
       w.onerror = null;
-      w.terminate();
+      if (terminate) w.terminate();
     }
   };
   const fail = (e: Error) => {
     if (settled) return;
-    stop();
+    stop(true);
     reject(e);
+  };
+  const succeed = () => {
+    stop(!keepAlive);
+    resolve(tallies);
   };
   const feed = (w: WorkerLike) => {
     if (next < jobs.length) w.postMessage({ type: 'job', job: jobs[next++] });
   };
 
   if (jobs.length === 0) {
-    stop();
-    resolve(tallies);
+    succeed();
     return { done, cancel: () => {} };
   }
 
@@ -77,13 +89,12 @@ export function runPool(opts: {
       if (data.type === 'error') return fail(new Error(data.message));
       if (data.type === 'ready') return feed(w);
       const { job, wins, ties, losses } = data;
-      const t = addTally(tallies.get(job.opponent) ?? emptyTally(), { wins, ties, losses });
-      tallies.set(job.opponent, t);
+      const t = addTally(tallies[job.warrior][job.opponent], { wins, ties, losses });
+      tallies[job.warrior][job.opponent] = t;
       finished++;
-      onProgress?.(job.opponent, t, finished);
+      onProgress?.(job.warrior, job.opponent, t, finished);
       if (finished === jobs.length) {
-        stop();
-        resolve(tallies);
+        succeed();
       } else {
         feed(w);
       }

@@ -3,7 +3,7 @@ import { addTally, emptyTally, planJobs, scoreOf, workerCount } from './plan';
 
 describe('planJobs', () => {
   it('covers every round of every opponent exactly once', () => {
-    const jobs = planJobs([0, 2, 5], 37, 10);
+    const jobs = planJobs([0, 2, 5], 37, { chunk: 10 });
     for (const opp of [0, 2, 5]) {
       const covered = jobs
         .filter((j) => j.opponent === opp)
@@ -14,7 +14,7 @@ describe('planJobs', () => {
   });
 
   it('interleaves opponents so every row progresses together', () => {
-    expect(planJobs([1, 2], 20, 10).map((j) => [j.opponent, j.start])).toEqual([
+    expect(planJobs([1, 2], 20, { chunk: 10 }).map((j) => [j.opponent, j.start])).toEqual([
       [1, 0],
       [2, 0],
       [1, 10],
@@ -24,7 +24,18 @@ describe('planJobs', () => {
 
   it('rejects nonsense sizes', () => {
     expect(() => planJobs([0], 0)).toThrow();
-    expect(() => planJobs([0], 5, 0)).toThrow();
+    expect(() => planJobs([0], 5, { chunk: 0 })).toThrow();
+  });
+});
+
+describe('planJobs with a population', () => {
+  it('covers every (warrior, opponent) round exactly once', () => {
+    const jobs = planJobs([0, 1], 7, { chunk: 3, warriors: [0, 1, 2] });
+    const seen = jobs.flatMap((j) =>
+      Array.from({ length: j.count }, (_, i) => `${j.warrior}/${j.opponent}/${j.start + i}`),
+    );
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(seen).toHaveLength(3 * 2 * 7);
   });
 });
 

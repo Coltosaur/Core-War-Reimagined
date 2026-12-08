@@ -1,5 +1,5 @@
 use crate::auth::socket::{get_auth, require_auth};
-use crate::matches::battle::legacy_positions;
+use crate::matches::battle::{Ruleset, RATED_PRESET, REPLAY_STEPS_PER_SEC};
 use crate::matchmaking::queue::{JoinOutcome, QueueEntry, RedisQueue};
 use crate::matchmaking::runner::{execute_and_persist_match, Seat};
 use crate::models::warrior::Warrior;
@@ -12,14 +12,6 @@ use sqlx::PgPool;
 use std::str::FromStr;
 use tracing::{error, info, warn};
 use uuid::Uuid;
-
-const CORE_SIZE: usize = 8000;
-const MAX_STEPS: u64 = 80_000;
-// Playback rate for the client-side replay. Server runs the battle once, the
-// outcome is deterministic, and clients render locally paced from
-// `playback_start_time_ms`. Tuning knob for the live viewer UX — higher is
-// snappier, lower draws out the moment-to-moment activity.
-const STEPS_PER_SEC: u32 = 2000;
 
 #[derive(Deserialize)]
 pub struct QueueJoinData {
@@ -73,6 +65,10 @@ struct StartPlayer {
 struct MatchStart {
     match_id: String,
     players: Vec<StartPlayer>,
+    /// Engine preset id the match was played under.
+    ruleset: &'static str,
+    /// Random-placement seed (`None` = fixed placement).
+    placement_seed: Option<u64>,
     core_size: usize,
     max_steps: u64,
     steps_taken: u64,
@@ -111,6 +107,14 @@ struct MatchResultEvent {
     result: &'static str,
     red_username: String,
     blue_username: String,
+}
+
+/// Sent to a match's room when the battle fails after `match:found`.
+fn match_error_event(match_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "match_id": match_id,
+        "error": "The match could not be completed. No rating change was made.",
+    })
 }
 
 fn match_room(match_id: &str) -> String {
@@ -171,11 +175,8 @@ pub fn register_events(socket: &SocketRef, io: SocketIo, queue: RedisQueue, db: 
                     }
                 };
 
-                if parse_warrior(&warrior.source).is_err() {
-                    let _ = socket.emit(
-                        "queue:error",
-                        &serde_json::json!({"error": "Warrior source has parse errors"}),
-                    );
+                if let Err(error) = check_rated_warrior(&warrior.source) {
+                    let _ = socket.emit("queue:error", &serde_json::json!({ "error": error }));
                     return;
                 }
 
@@ -227,7 +228,7 @@ pub fn register_events(socket: &SocketRef, io: SocketIo, queue: RedisQueue, db: 
                     }
                     JoinOutcome::Matched(first, second) => {
                         info!("match found: {} vs {}", first.username, second.username);
-                        run_matched_battle(io, pool, vec![first, second]).await;
+                        run_matched_battle(io, pool, q, vec![first, second]).await;
                     }
                 }
             }
@@ -273,6 +274,23 @@ pub fn register_events(socket: &SocketRef, io: SocketIo, queue: RedisQueue, db: 
     });
 }
 
+/// Whether a warrior may enter rated play: it must parse and fit the rated
+/// ruleset's length limit. Checked at join for a friendly error; the battle
+/// re-checks against the source it actually runs (the warrior may be edited
+/// while queued).
+fn check_rated_warrior(source: &str) -> Result<(), String> {
+    let parsed =
+        parse_warrior(source).map_err(|_| "Warrior source has parse errors".to_string())?;
+    let max_length = RATED_PRESET.config().max_length;
+    let length = parsed.instructions().len();
+    if length > max_length {
+        return Err(format!(
+            "Warrior has {length} instructions; ranked play allows at most {max_length}"
+        ));
+    }
+    Ok(())
+}
+
 fn live_socket(io: &SocketIo, socket_id: &str) -> Option<SocketRef> {
     io.get_socket(Sid::from_str(socket_id).ok()?)
 }
@@ -281,7 +299,7 @@ fn socket_is_live(io: &SocketIo, socket_id: &str) -> bool {
     live_socket(io, socket_id).is_some()
 }
 
-async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) {
+async fn run_matched_battle(io: SocketIo, db: PgPool, queue: RedisQueue, players: Vec<QueueEntry>) {
     // Two seats until melee exists; the queue only ever pairs two. Checked
     // before anything joins a room, so a bad pairing leaves no trace.
     let [first, second] = &players[..] else {
@@ -302,6 +320,53 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) 
                 return;
             }
         }
+    }
+
+    // Re-check the exact sources the battle will run, before announcing
+    // anything. A warrior can be edited while queued; checking here (not
+    // only at queue:join) means a now-invalid warrior can't break the match
+    // for its opponent. The battle runs these same strings, so nothing can
+    // change between this check and the battle.
+    let invalid: Vec<(usize, String)> = sources
+        .iter()
+        .enumerate()
+        .filter_map(|(seat, src)| check_rated_warrior(src).err().map(|e| (seat, e)))
+        .collect();
+    if !invalid.is_empty() {
+        for (seat, problem) in &invalid {
+            let p = &players[*seat];
+            warn!("{}'s warrior no longer qualifies: {problem}", p.username);
+            if let Some(sock) = live_socket(&io, &p.socket_id) {
+                let _ = sock.emit(
+                    "queue:error",
+                    &serde_json::json!({
+                        "error": format!("Your warrior changed while queued: {problem}")
+                    }),
+                );
+            }
+        }
+        // Everyone else never saw match:found, so they're still "searching":
+        // quietly put them back in the queue (and play them if that pairs).
+        for (seat, p) in players.iter().enumerate() {
+            if invalid.iter().any(|(s, _)| *s == seat) {
+                continue;
+            }
+            let is_live = |e: &QueueEntry| socket_is_live(&io, &e.socket_id);
+            match queue.join_live(p.clone(), is_live).await {
+                Ok(JoinOutcome::Matched(a, b)) => {
+                    Box::pin(run_matched_battle(
+                        io.clone(),
+                        db.clone(),
+                        queue.clone(),
+                        vec![a, b],
+                    ))
+                    .await;
+                }
+                Ok(_) => info!("requeued {} after opponent was invalid", p.username),
+                Err(e) => error!("Redis error requeueing {}: {e}", p.username),
+            }
+        }
+        return;
     }
 
     // Picked here rather than by the INSERT so `match:found` can go out
@@ -361,7 +426,6 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) 
 
     let _ = io.to(room.clone()).emit("match:found", &found_event);
 
-    let positions = legacy_positions(CORE_SIZE);
     let seats: Vec<Seat> = players
         .iter()
         .zip(&sources)
@@ -372,16 +436,21 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) 
         })
         .collect();
 
-    let outcome =
-        match execute_and_persist_match(&db, match_uuid, &seats, &positions, CORE_SIZE, MAX_STEPS)
-            .await
-        {
-            Ok(o) => o,
-            Err(e) => {
-                error!("Failed to execute+persist match: {e}");
-                return;
-            }
-        };
+    let outcome = match execute_and_persist_match(&db, match_uuid, &seats, Ruleset::rated()).await {
+        Ok(o) => o,
+        Err(e) => {
+            error!("Failed to execute+persist match {match_id}: {e}");
+            // match:found already went out, so the players are waiting on
+            // this room. Tell them it's off instead of leaving them hanging;
+            // the cause stays in the server log.
+            let _ = io
+                .to(room.clone())
+                .emit("match:error", &match_error_event(&match_id));
+            return;
+        }
+    };
+    let config = outcome.ruleset.config();
+    let positions = &outcome.positions;
 
     debug_assert_eq!(outcome.match_id, match_uuid);
     let steps_taken = outcome.steps_taken as u64;
@@ -400,7 +469,7 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) 
         players: players
             .iter()
             .zip(&sources)
-            .zip(&positions)
+            .zip(positions)
             .enumerate()
             .map(|(seat, ((p, source), &start))| StartPlayer {
                 seat,
@@ -409,13 +478,15 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) 
                 start,
             })
             .collect(),
-        core_size: CORE_SIZE,
-        max_steps: MAX_STEPS,
+        ruleset: outcome.ruleset.preset.id(),
+        placement_seed: outcome.ruleset.seed,
+        core_size: config.core_size,
+        max_steps: config.max_steps,
         steps_taken,
         outcome: outcome_str,
         winner_seat,
         playback_start_time_ms: Utc::now().timestamp_millis(),
-        steps_per_sec: STEPS_PER_SEC,
+        steps_per_sec: REPLAY_STEPS_PER_SEC,
         red_username: first.username.clone(),
         blue_username: second.username.clone(),
         red_warrior_source: sources[0].clone(),
@@ -469,4 +540,30 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) 
         steps_taken,
         ratings.join(", "),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rated_warriors_must_parse_and_fit_standard_length() {
+        assert!(check_rated_warrior("MOV.I $0, $1").is_ok());
+        assert_eq!(
+            check_rated_warrior("NONSENSE"),
+            Err("Warrior source has parse errors".to_string())
+        );
+        assert!(check_rated_warrior(&"DAT #0, #0\n".repeat(100)).is_ok());
+        assert_eq!(
+            check_rated_warrior(&"DAT #0, #0\n".repeat(101)),
+            Err("Warrior has 101 instructions; ranked play allows at most 100".to_string())
+        );
+    }
+
+    #[test]
+    fn match_error_event_names_the_match_and_reassures_about_rating() {
+        let v = match_error_event("abc");
+        assert_eq!(v["match_id"], "abc");
+        assert!(v["error"].as_str().unwrap().contains("No rating change"));
+    }
 }

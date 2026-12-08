@@ -18,6 +18,7 @@ pub mod bench;
 pub mod config;
 pub mod instruction;
 pub mod parser;
+pub mod serialize;
 pub mod vm;
 
 #[cfg(test)]

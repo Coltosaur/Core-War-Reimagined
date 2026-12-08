@@ -492,3 +492,29 @@ fn benchmark_results_are_pinned_for_a_fixed_seed() {
 
 /// Round-by-round Dwarf vs Imp, seed 2026 (W = Dwarf wins, - = tie).
 const PINNED_DWARF_VS_IMP: &str = "---WWW-------------W";
+
+/// Every canonical warrior survives source → instructions → source →
+/// instructions, and writing is stable (#200's serializer). Also checks
+/// `to_redcode` and the `Display` impls are reachable from outside the crate.
+#[test]
+fn canonical_warriors_round_trip_through_to_redcode() {
+    for (file, source) in [
+        ("imp", IMP),
+        ("dwarf", DWARF),
+        ("mice", MICE),
+        ("mice_lite", MICE_LITE),
+        ("scanner", SCANNER),
+        ("gate_builder", GATE_BUILDER),
+    ] {
+        let w = parse_warrior(source).unwrap();
+        let written = w.to_redcode();
+        let back = parse_warrior(&written).unwrap_or_else(|e| panic!("{file}: {e:?}\n{written}"));
+        assert_eq!(back.instructions(), w.instructions(), "{file}");
+        assert_eq!(back.start_offset(), w.start_offset(), "{file}");
+        assert_eq!(back.name(), w.name(), "{file}");
+        assert_eq!(back.author(), w.author(), "{file}");
+        assert_eq!(back.to_redcode(), written, "{file}");
+        let first = w.instructions()[0].to_string();
+        assert!(written.contains(&first), "{file}");
+    }
+}

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import init, { parseWarrior, type MatchState } from 'core-war-engine';
 import { createCoreRenderer, type CoreRenderer } from '../../core/coreRenderer';
 import type { MatchStartPayload } from './matchPayloads';
 import { replayMatchState } from './replayMatchState';
+import { gridGeometry, STANDARD_CORE_SIZE } from '../../core/gridGeometry';
 
 export type { MatchStartPayload } from './matchPayloads';
 
@@ -64,9 +65,14 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
   const frameCountRef = useRef(0);
 
   // Mount the PixiJS grid renderer on whichever grid element is current.
+  // The grid's layout follows the match's core size (standard until a
+  // payload says otherwise).
+  const coreSize = payload?.core_size ?? STANDARD_CORE_SIZE;
+  const geometry = useMemo(() => gridGeometry(coreSize), [coreSize]);
+
   useEffect(() => {
     if (!gridEl) return;
-    const renderer = createCoreRenderer(gridEl);
+    const renderer = createCoreRenderer(gridEl, geometry);
     rendererRef.current = renderer;
     // The match may have loaded before the grid existed.
     if (matchRef.current) renderer.update(matchRef.current.coreOwnership());
@@ -74,7 +80,7 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
       renderer.destroy();
       rendererRef.current = null;
     };
-  }, [gridEl]);
+  }, [gridEl, geometry]);
 
   const syncWarriors = useCallback(() => {
     const m = matchRef.current;
@@ -185,5 +191,6 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
     finished,
     parseError,
     gridRef: setGridEl,
+    geometry,
   };
 }

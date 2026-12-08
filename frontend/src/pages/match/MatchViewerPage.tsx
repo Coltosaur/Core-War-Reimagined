@@ -4,6 +4,7 @@ import { useAuth } from '../../api/useAuth';
 import alertStyles from '../../components/alert.module.css';
 import controls from '../../components/controls.module.css';
 import gridStyles from '../../core/CoreGrid.module.css';
+import { gridStyle } from '../../core/gridGeometry';
 import { warriorText } from '../../core/warriorColors';
 import { matchOutcome } from './matchOutcome';
 import { useMatchPayload } from './useMatchPayload';
@@ -31,7 +32,7 @@ export default function MatchViewerPage() {
     }
   }, [source.status, navigate]);
 
-  const { ready, currentStep, totalSteps, warriors, finished, parseError, gridRef } =
+  const { ready, currentStep, totalSteps, warriors, finished, parseError, gridRef, geometry } =
     useMatchReplay(payload);
 
   if (source.status === 'gone') {
@@ -82,7 +83,11 @@ export default function MatchViewerPage() {
       )}
 
       <div className={styles.gridWrap}>
-        <div ref={gridRef} className={`${gridStyles.grid} ${styles.replayGrid}`} />
+        <div
+          ref={gridRef}
+          className={`${gridStyles.grid} ${styles.replayGrid}`}
+          style={gridStyle(geometry)}
+        />
 
         {!ready && !parseError && (
           <div className={`${styles.overlay} ${styles.loading}`}>

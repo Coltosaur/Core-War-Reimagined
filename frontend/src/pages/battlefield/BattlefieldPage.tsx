@@ -5,6 +5,7 @@ import BattleStatus from './BattleStatus';
 import InspectorPanel from './InspectorPanel';
 import alertStyles from '../../components/alert.module.css';
 import gridStyles from '../../core/CoreGrid.module.css';
+import { gridStyle } from '../../core/gridGeometry';
 import styles from './BattlefieldPage.module.css';
 
 export default function BattlefieldPage() {
@@ -25,6 +26,7 @@ export default function BattlefieldPage() {
     presets,
     userWarriors,
     gridRef,
+    geometry,
     tooltipRef,
     play,
     pause,
@@ -61,6 +63,7 @@ export default function BattlefieldPage() {
           <div
             ref={gridRef}
             className={gridStyles.grid}
+            style={gridStyle(geometry)}
             onMouseMove={handleGridMouseMove}
             onMouseLeave={handleGridMouseLeave}
             onClick={handleGridClick}

@@ -78,6 +78,19 @@ export async function lookupMatch(cookieHeader, matchId) {
   }
 }
 
+// Fetches the persisted replay snapshot (#176). Never throws.
+export async function lookupReplay(cookieHeader, matchId) {
+  try {
+    const res = await fetch(
+      `${BACKEND_URL}/api/matches/${encodeURIComponent(matchId)}/replay`,
+      { method: 'GET', headers: { Cookie: cookieHeader } },
+    );
+    return { status: res.status, replay: res.ok ? await res.json() : null };
+  } catch (err) {
+    return { status: null, replay: null, error: err.message };
+  }
+}
+
 export function connectSocket(cookieHeader) {
   return io(BACKEND_URL, {
     transports: ['websocket'],
@@ -175,6 +188,8 @@ export async function runBot({ role, username, password, expectedWarriorName, ti
     // The id the events carried must name a real, persisted match (#143).
     const lookup = await lookupMatch(session.cookieHeader, data.match_id);
     logEvent('match:lookup', { match_id: data.match_id, ...lookup });
+    const replay = await lookupReplay(session.cookieHeader, data.match_id);
+    logEvent('match:replay', { match_id: data.match_id, ...replay });
     finish(0);
   });
 }

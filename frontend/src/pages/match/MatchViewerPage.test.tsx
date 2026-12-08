@@ -7,12 +7,16 @@ import * as useAuthModule from '../../api/useAuth';
 import * as replayModule from './useMatchReplay';
 import type { MatchStartPayload } from './matchPayloads';
 import { authState } from '../../test/helpers/mockAuth';
+import * as matchesApi from '../../api/matches';
+import { ApiError, SessionExpiredError } from '../../api/errors';
 
 vi.mock('../../api/useAuth');
 vi.mock('./useMatchReplay');
+vi.mock('../../api/matches');
 
 const mockUseAuth = vi.mocked(useAuthModule.useAuth);
 const mockUseMatchReplay = vi.mocked(replayModule.useMatchReplay);
+const mockGetMatchReplay = vi.mocked(matchesApi.getMatchReplay);
 
 const payload: MatchStartPayload = {
   match_id: 'abcdef12-3456-7890-abcd-ef1234567890',
@@ -58,7 +62,7 @@ function replayState(overrides: Partial<ReturnType<typeof replayModule.useMatchR
     ],
     finished: false,
     parseError: null,
-    gridRef: { current: null },
+    gridRef: () => {},
     ...overrides,
   };
 }
@@ -92,9 +96,65 @@ describe('MatchViewerPage', () => {
     vi.clearAllMocks();
   });
 
-  it('bounces to the lobby when opened without a match payload', () => {
-    renderViewer(null);
-    expect(screen.getByText('lobby')).toBeInTheDocument();
+  describe('without router state (reload / shared link, #176)', () => {
+    const replay = {
+      match_id: payload.match_id,
+      players: payload.players,
+      ruleset: 'standard',
+      placement_seed: 42,
+      core_size: 8000,
+      max_steps: 80000,
+      steps_taken: 1234,
+      outcome: 'win' as const,
+      winner_seat: 0,
+      steps_per_sec: 2000,
+    };
+
+    it('fetches the persisted replay and plays it from now', async () => {
+      mockGetMatchReplay.mockResolvedValue(replay);
+      const before = Date.now();
+      renderViewer(null);
+      expect(await screen.findByText('replay')).toBeInTheDocument();
+      expect(mockGetMatchReplay).toHaveBeenCalledWith(payload.match_id);
+      expect(screen.getByText('orion')).toBeInTheDocument();
+      const calls = mockUseMatchReplay.mock.calls;
+      const passed = calls[calls.length - 1]?.[0];
+      expect(passed?.playback_start_time_ms).toBeGreaterThanOrEqual(before);
+      expect(passed?.steps_per_sec).toBe(2000);
+    });
+
+    it('shows the loading overlay while the replay is fetched', () => {
+      mockGetMatchReplay.mockReturnValue(new Promise(() => {}));
+      mockUseMatchReplay.mockReturnValue(replayState({ ready: false }));
+      renderViewer(null);
+      expect(screen.getByText('Loading replay…')).toBeInTheDocument();
+    });
+
+    it('bounces to the lobby for an unknown or someone else’s match', async () => {
+      mockGetMatchReplay.mockRejectedValue(new ApiError(404, 'Match not found'));
+      renderViewer(null);
+      expect(await screen.findByText('lobby')).toBeInTheDocument();
+    });
+
+    it('explains when the match predates replay recording', async () => {
+      mockGetMatchReplay.mockRejectedValue(
+        new ApiError(404, 'No replay was recorded for this match'),
+      );
+      renderViewer(null);
+      expect(await screen.findByRole('alert')).toHaveTextContent(/before replays were recorded/);
+    });
+
+    it('asks a signed-out visitor to log in', async () => {
+      mockGetMatchReplay.mockRejectedValue(new SessionExpiredError());
+      renderViewer(null);
+      expect(await screen.findByRole('alert')).toHaveTextContent('Log in to watch this replay.');
+    });
+  });
+
+  it('does not fetch when the lobby handed over the live payload', () => {
+    renderViewer({ matchStart: payload });
+    expect(mockGetMatchReplay).not.toHaveBeenCalled();
+    expect(screen.queryByText('replay')).not.toBeInTheDocument();
   });
 
   it('shows the match header, step counter and warrior status', () => {

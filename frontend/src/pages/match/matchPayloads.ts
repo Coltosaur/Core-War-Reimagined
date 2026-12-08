@@ -24,6 +24,13 @@ export type MatchFoundData = { match_id: string; players: SeatPlayer[] };
 export type MatchStartPayload = {
   match_id: string;
   players: StartPlayer[];
+  /**
+   * Engine ruleset preset id (#198). The replay must be built from the
+   * preset, not just core size + step limit: process caps and length
+   * limits differ per preset. Absent from pre-#198 backends (always
+   * standard, where the defaults coincide).
+   */
+  ruleset?: string;
   core_size: number;
   max_steps: number;
   steps_taken: number;
@@ -138,6 +145,7 @@ export function normalizeMatchStart(raw: RawStart): MatchStartPayload | null {
   return {
     match_id,
     players,
+    ...(raw.ruleset ? { ruleset: raw.ruleset } : {}),
     core_size,
     max_steps,
     steps_taken,

@@ -261,6 +261,31 @@ for (const [label, events] of [
   } else {
     console.log(`✓ ${label}: emitted match_id is the persisted row (GET /api/matches/:id → 200)`);
   }
+
+  // The persisted replay (#176) must describe the battle the live
+  // match:start described: same seats, sources, start positions, outcome.
+  const replay = findEvent(events, 'match:replay');
+  const start = findEvent(events, 'match:start')?.data;
+  if (!replay || replay.data.status !== 200 || !start) {
+    failures.push(`${label} GET /api/matches/:id/replay → status ${replay?.data.status}`);
+  } else {
+    const pick = (p) => ({ seat: p.seat, username: p.username, source: p.warrior_source, start: p.start });
+    const r = replay.data.replay;
+    const same =
+      JSON.stringify(r.players.map(pick)) === JSON.stringify(start.players.map(pick)) &&
+      r.outcome === start.outcome &&
+      r.winner_seat === start.winner_seat &&
+      r.steps_taken === start.steps_taken &&
+      r.placement_seed === start.placement_seed &&
+      r.ruleset === start.ruleset;
+    if (!same) {
+      failures.push(`${label} replay differs from match:start — ${JSON.stringify(r)}`);
+    } else {
+      console.log(
+        `✓ ${label}: replay matches match:start (ruleset=${r.ruleset}, seed=${r.placement_seed}, seat 1 at ${r.players[1].start})`,
+      );
+    }
+  }
 }
 
 if (failures.length) {

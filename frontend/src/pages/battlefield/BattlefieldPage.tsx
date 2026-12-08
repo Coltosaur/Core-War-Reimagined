@@ -17,8 +17,7 @@ export default function BattlefieldPage() {
     stepsPerFrame,
     setStepsPerFrame,
     spfRef,
-    redId,
-    blueId,
+    warriorIds,
     warriors,
     processes,
     cellInfo,
@@ -46,8 +45,7 @@ export default function BattlefieldPage() {
         <h1 className={styles.title}>Battlefield</h1>
 
         <WarriorSelector
-          redId={redId}
-          blueId={blueId}
+          warriorIds={warriorIds}
           presets={presets}
           userWarriors={userWarriors}
           onPickChange={handlePickChange}

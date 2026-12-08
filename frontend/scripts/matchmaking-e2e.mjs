@@ -149,18 +149,16 @@ if (!redStart) failures.push('bot-red never received match:start');
 if (!blueStart) failures.push('bot-blue never received match:start');
 
 if (redStart && blueStart) {
+  // The seated (#121) shape. The backend also sends legacy red/blue fields
+  // for one transition release; they aren't required here.
   const requiredFields = [
     'match_id',
-    'red_username',
-    'blue_username',
-    'red_warrior_source',
-    'blue_warrior_source',
+    'players',
     'core_size',
     'max_steps',
-    'red_start',
-    'blue_start',
     'steps_taken',
-    'result',
+    'outcome',
+    'winner_seat',
     'playback_start_time_ms',
     'steps_per_sec',
   ];
@@ -176,6 +174,19 @@ if (redStart && blueStart) {
         `match:start field "${f}" differs across bots — red=${JSON.stringify(redStart.data[f])}, blue=${JSON.stringify(blueStart.data[f])}`,
       );
     }
+  }
+  const players = redStart.data.players ?? [];
+  const seatsOk =
+    players.length === 2 &&
+    players.every(
+      (p, i) =>
+        p.seat === i &&
+        typeof p.username === 'string' &&
+        typeof p.warrior_source === 'string' &&
+        Number.isInteger(p.start),
+    );
+  if (!seatsOk) {
+    failures.push(`match:start players are not seats 0 and 1 in order — ${JSON.stringify(players)}`);
   }
   if (failures.length === 0 || !failures.some((f) => f.startsWith('match:start'))) {
     console.log(
@@ -210,13 +221,16 @@ if (redOutcome && blueOutcome) {
     failures.push(
       `match:result mismatch — red=${redOutcome.data.match_id}, blue=${blueOutcome.data.match_id}`,
     );
-  } else if (redOutcome.data.result !== blueOutcome.data.result) {
+  } else if (
+    redOutcome.data.outcome !== blueOutcome.data.outcome ||
+    redOutcome.data.winner_seat !== blueOutcome.data.winner_seat
+  ) {
     failures.push(
-      `match result outcome mismatch — red saw "${redOutcome.data.result}", blue saw "${blueOutcome.data.result}"`,
+      `match result outcome mismatch — red saw "${redOutcome.data.outcome}"/${redOutcome.data.winner_seat}, blue saw "${blueOutcome.data.outcome}"/${blueOutcome.data.winner_seat}`,
     );
   } else {
     console.log(
-      `✓ both saw match:result — outcome="${redOutcome.data.result}", steps=${redOutcome.data.steps_taken}`,
+      `✓ both saw match:result — outcome="${redOutcome.data.outcome}" winner_seat=${redOutcome.data.winner_seat}, steps=${redOutcome.data.steps_taken}`,
     );
   }
 }

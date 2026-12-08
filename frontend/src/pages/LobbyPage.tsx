@@ -10,26 +10,19 @@ import { io, type Socket } from 'socket.io-client';
 import alertStyles from '../components/alert.module.css';
 import controls from '../components/controls.module.css';
 import { matchOutcome } from './match/matchOutcome';
-import type { MatchStartPayload } from './match/useMatchReplay';
+import {
+  normalizeMatchFound,
+  normalizeMatchResult,
+  normalizeMatchStart,
+  versusLine,
+  type MatchFoundData,
+  type MatchResultData,
+} from './match/matchPayloads';
 import styles from './LobbyPage.module.css';
 
 function serverUuid(w: Warrior): string | null {
   return isServerId(w.id) ? serverIdOf(w.id) : null;
 }
-
-type MatchFoundData = {
-  match_id: string;
-  red_username: string;
-  blue_username: string;
-};
-
-type MatchResultData = {
-  match_id: string;
-  result: string;
-  steps_taken: number;
-  red_username: string;
-  blue_username: string;
-};
 
 type Phase = 'idle' | 'queued' | 'matched' | 'result';
 
@@ -73,19 +66,33 @@ export default function LobbyPage() {
       setError(data.error);
       setPhase('idle');
     });
-    s.on('match:found', (data: MatchFoundData) => {
+    s.on('match:found', (data: Parameters<typeof normalizeMatchFound>[0]) => {
       pendingActionRef.current = null;
-      setMatchInfo(data);
+      setMatchInfo(normalizeMatchFound(data));
       setPhase('matched');
     });
-    s.on('match:start', (data: MatchStartPayload) => {
+    s.on('match:start', (raw: Parameters<typeof normalizeMatchStart>[0]) => {
+      const data = normalizeMatchStart(raw);
+      if (!data) {
+        setError('Received an incomplete match from the server; it cannot be replayed.');
+        setPhase('idle');
+        return;
+      }
       // Hand off to the dedicated viewer route with the full replay payload.
       // The lobby's socket gets cleaned up on unmount; the viewer doesn't need
       // one because match:start carries everything for deterministic replay.
       navigate(`/match/${data.match_id}`, { state: { matchStart: data } });
     });
-    s.on('match:result', (data: MatchResultData) => {
-      setResult(data);
+    // The battle failed after match:found (the server logs the cause);
+    // nothing was rated, so drop back to the picker with the message.
+    s.on('match:error', (data: { error?: string }) => {
+      pendingActionRef.current = null;
+      setMatchInfo(null);
+      setError(data.error ?? 'The match could not be completed.');
+      setPhase('idle');
+    });
+    s.on('match:result', (data: Parameters<typeof normalizeMatchResult>[0]) => {
+      setResult(normalizeMatchResult(data));
       setPhase('result');
     });
 
@@ -182,7 +189,7 @@ export default function LobbyPage() {
   }
 
   const outcome =
-    result && matchOutcome(result.result, result.red_username, result.blue_username, user.username);
+    result && matchOutcome(result.outcome, result.winner_seat, result.players, user.username);
 
   return (
     <div className={styles.page}>
@@ -234,9 +241,7 @@ export default function LobbyPage() {
       {phase === 'matched' && matchInfo && (
         <div role="status" className={styles.card}>
           <p className={styles.found}>Match Found!</p>
-          <p className={styles.versus}>
-            {matchInfo.red_username} vs {matchInfo.blue_username}
-          </p>
+          <p className={styles.versus}>{versusLine(matchInfo.players)}</p>
           <p className={styles.status}>Running battle...</p>
         </div>
       )}
@@ -246,9 +251,7 @@ export default function LobbyPage() {
           <p className={styles.headline} style={{ color: outcome.color }}>
             {outcome.text}
           </p>
-          <p className={styles.versus}>
-            {result.red_username} vs {result.blue_username}
-          </p>
+          <p className={styles.versus}>{versusLine(result.players)}</p>
           <p className={styles.status}>{result.steps_taken.toLocaleString()} steps</p>
           <button
             className={`${controls.button} ${controls.primary} ${styles.again}`}

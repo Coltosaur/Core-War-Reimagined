@@ -4,9 +4,13 @@ import init, { parseWarrior, MatchState, type ParsedWarrior } from 'core-war-eng
 import { createCoreRenderer, type CoreRenderer } from '../../core/coreRenderer';
 import { cellAddressAtPixel, formatCellTooltip } from '../../core/redcodeFormat';
 import { CORE_SIZE } from '../../core/constants';
+import { LEGACY_SEAT_URL_PARAMS, SEAT_URL_PARAM } from '../../core/warriorColors';
 import { useWarriorLibrary, type Warrior } from '../../warriors/library';
 import { ONGOING } from './battleResult';
 import type { CellInfo } from './InspectorPanel';
+
+/** Warriors per sandbox battle. */
+const SEATS = 2;
 
 function readCellFromMatch(match: MatchState, addr: number): CellInfo {
   return {
@@ -36,11 +40,14 @@ export function useBattle() {
   const [resultCode, setResultCode] = useState(ONGOING);
   const [resultWinner, setResultWinner] = useState(-1);
   const [stepsPerFrame, setStepsPerFrame] = useState(50);
-  const [redId, setRedId] = useState(() => pickInitial(library, searchParams.get('red'), 0));
-  // The second warrior's URL param is `green` (matching its grid color);
-  // `blue` is its pre-rebrand name, still read so old shared links work.
-  const [blueId, setBlueId] = useState(() =>
-    pickInitial(library, searchParams.get('green') ?? searchParams.get('blue'), 1),
+  // One warrior id per seat. Each seat's URL param is named after its
+  // colour (`red`, `green`); legacy names (`blue`) are still read.
+  const [warriorIds, setWarriorIds] = useState<string[]>(() =>
+    Array.from({ length: SEATS }, (_, seat) => {
+      const names = [SEAT_URL_PARAM[seat], ...(LEGACY_SEAT_URL_PARAMS[seat] ?? [])];
+      const fromUrl = names.map((n) => searchParams.get(n)).find((v) => v !== null) ?? null;
+      return pickInitial(library, fromUrl, seat);
+    }),
   );
   const [warriors, setWarriors] = useState<{ name: string; alive: boolean; procs: number }[]>([]);
   const [processes, setProcesses] = useState<
@@ -66,13 +73,14 @@ export function useBattle() {
 
   useEffect(() => {
     const next = new URLSearchParams(searchParams);
-    next.set('red', redId);
-    next.set('green', blueId);
-    next.delete('blue');
+    warriorIds.forEach((id, seat) => {
+      next.set(SEAT_URL_PARAM[seat], id);
+      for (const legacy of LEGACY_SEAT_URL_PARAMS[seat] ?? []) next.delete(legacy);
+    });
     if (next.toString() !== searchParams.toString()) {
       setSearchParams(next, { replace: true });
     }
-  }, [redId, blueId, searchParams, setSearchParams]);
+  }, [warriorIds, searchParams, setSearchParams]);
 
   const libraryById = useMemo(() => {
     const map = new Map<string, Warrior>();
@@ -151,23 +159,22 @@ export function useBattle() {
   useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
   const loadBattle = useCallback(
-    (currentRedId: string, currentBlueId: string) => {
+    (ids: string[]) => {
       if (!readyRef.current) return;
 
       cancelAnimationFrame(rafRef.current);
       setRunning(false);
 
-      const red = libraryById.get(currentRedId);
-      const blue = libraryById.get(currentBlueId);
-      if (!red || !blue) {
+      const picked = ids.map((id) => libraryById.get(id));
+      if (picked.some((w) => !w)) {
         setParseError('Selected warrior not found in library.');
         return;
       }
+      const chosen = picked as Warrior[];
 
-      let w1: ParsedWarrior, w2: ParsedWarrior;
+      let parsed: ParsedWarrior[];
       try {
-        w1 = parseWarrior(red.source);
-        w2 = parseWarrior(blue.source);
+        parsed = chosen.map((w) => parseWarrior(w.source));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         setParseError(`Parse error: ${msg}`);
@@ -176,10 +183,12 @@ export function useBattle() {
       setParseError(null);
 
       const match = new MatchState(CORE_SIZE, 80_000);
-      match.loadWarrior(0, w1, 0);
-      match.loadWarrior(1, w2, Math.floor(CORE_SIZE / 2));
+      // Engine id = seat, so the engine's winner id is the winning seat.
+      parsed.forEach((w, seat) => {
+        match.loadWarrior(seat, w, Math.floor((seat * CORE_SIZE) / parsed.length));
+      });
       matchRef.current = match;
-      warriorNamesRef.current = [w1.name() ?? red.label, w2.name() ?? blue.label];
+      warriorNamesRef.current = parsed.map((w, seat) => w.name() ?? chosen[seat].label);
 
       if (rendererRef.current) {
         rendererRef.current.update(match.coreOwnership());
@@ -189,14 +198,15 @@ export function useBattle() {
       setResultCode(ONGOING);
       setResultWinner(-1);
       const names = warriorNamesRef.current;
-      setWarriors([
-        { name: names[0], alive: true, procs: 1 },
-        { name: names[1], alive: true, procs: 1 },
-      ]);
-      setProcesses([
-        { warriorIdx: 0, name: names[0], alive: true, pcs: Array.from(match.warriorProcessPcs(0)) },
-        { warriorIdx: 1, name: names[1], alive: true, pcs: Array.from(match.warriorProcessPcs(1)) },
-      ]);
+      setWarriors(names.map((name) => ({ name, alive: true, procs: 1 })));
+      setProcesses(
+        names.map((name, seat) => ({
+          warriorIdx: seat,
+          name,
+          alive: true,
+          pcs: Array.from(match.warriorProcessPcs(seat)),
+        })),
+      );
     },
     [libraryById],
   );
@@ -207,7 +217,7 @@ export function useBattle() {
       if (cancelled) return;
       readyRef.current = true;
       setReady(true);
-      loadBattle(redId, blueId);
+      loadBattle(warriorIds);
     });
     return () => {
       cancelled = true;
@@ -302,20 +312,18 @@ export function useBattle() {
     cancelAnimationFrame(rafRef.current);
     setRunning(false);
     setSelection(null);
-    loadBattle(redId, blueId);
-  }, [loadBattle, redId, blueId, setSelection]);
+    loadBattle(warriorIds);
+  }, [loadBattle, warriorIds, setSelection]);
 
   const handlePickChange = useCallback(
-    (side: 0 | 1, id: string) => {
-      const newRed = side === 0 ? id : redId;
-      const newBlue = side === 1 ? id : blueId;
-      if (side === 0) setRedId(id);
-      else setBlueId(id);
+    (seat: number, id: string) => {
+      const next = warriorIds.map((current, i) => (i === seat ? id : current));
+      setWarriorIds(next);
       cancelAnimationFrame(rafRef.current);
       setRunning(false);
-      loadBattle(newRed, newBlue);
+      loadBattle(next);
     },
-    [loadBattle, redId, blueId],
+    [loadBattle, warriorIds],
   );
 
   const selectCell = useCallback((addr: number) => setSelection(addr), [setSelection]);
@@ -331,8 +339,7 @@ export function useBattle() {
     stepsPerFrame,
     setStepsPerFrame,
     spfRef,
-    redId,
-    blueId,
+    warriorIds,
     warriors,
     processes,
     selectedCell,

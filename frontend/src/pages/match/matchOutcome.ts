@@ -1,4 +1,5 @@
 import { warriorText } from '../../core/warriorColors';
+import type { MatchOutcomeKind, SeatPlayer } from './matchPayloads';
 
 export type Outcome = { text: string; color: string };
 
@@ -8,16 +9,20 @@ export type Outcome = { text: string; color: string };
  * always the winning seat's, matching the Battlefield's result banner.
  */
 export function matchOutcome(
-  result: string,
-  red: string,
-  blue: string,
+  outcome: MatchOutcomeKind,
+  winnerSeat: number | null,
+  players: SeatPlayer[],
   me: string | undefined,
 ): Outcome {
-  if (result !== 'red_win' && result !== 'blue_win') {
+  const winner = players.find((p) => p.seat === winnerSeat);
+  if (outcome !== 'win' || winnerSeat === null || !winner) {
     return { text: 'Draw', color: 'var(--violet)' };
   }
-  const winnerSeat = result === 'red_win' ? 0 : 1;
-  const winner = winnerSeat === 0 ? red : blue;
-  const text = !me ? `${winner} wins` : winner === me ? 'Victory!' : 'Defeat';
+  const iPlayed = me !== undefined && players.some((p) => p.username === me);
+  const text = !iPlayed
+    ? `${winner.username} wins`
+    : winner.username === me
+      ? 'Victory!'
+      : 'Defeat';
   return { text, color: warriorText(winnerSeat) };
 }

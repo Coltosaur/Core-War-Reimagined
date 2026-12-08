@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../api/useAuth';
 import alertStyles from '../../components/alert.module.css';
@@ -6,7 +6,8 @@ import controls from '../../components/controls.module.css';
 import gridStyles from '../../core/CoreGrid.module.css';
 import { warriorText } from '../../core/warriorColors';
 import { matchOutcome } from './matchOutcome';
-import { useMatchReplay, type MatchStartPayload } from './useMatchReplay';
+import { normalizeMatchStart, type MatchStartPayload } from './matchPayloads';
+import { useMatchReplay } from './useMatchReplay';
 import styles from './MatchViewerPage.module.css';
 
 export default function MatchViewerPage() {
@@ -17,7 +18,15 @@ export default function MatchViewerPage() {
 
   // Match payload comes from the lobby via router state. Reload-without-state
   // bounces back to the lobby (spectator-join via deep-link is issue #51).
-  const payload = (location.state as { matchStart?: MatchStartPayload } | null)?.matchStart ?? null;
+  // Normalized here too (the lobby already normalizes) because router state
+  // survives reloads: history saved by an older frontend may hold the
+  // pre-#121 red/blue shape.
+  const rawPayload =
+    (location.state as { matchStart?: MatchStartPayload } | null)?.matchStart ?? null;
+  const payload = useMemo(
+    () => (rawPayload ? normalizeMatchStart(rawPayload) : null),
+    [rawPayload],
+  );
 
   useEffect(() => {
     if (!payload) {
@@ -38,9 +47,9 @@ export default function MatchViewerPage() {
 
   const matchIdShort = params.matchId?.slice(0, 8) ?? payload.match_id.slice(0, 8);
   const outcome = matchOutcome(
-    payload.result,
-    payload.red_username,
-    payload.blue_username,
+    payload.outcome,
+    payload.winner_seat,
+    payload.players,
     user?.username,
   );
 
@@ -48,8 +57,12 @@ export default function MatchViewerPage() {
     <div className={styles.page}>
       <h1 className={styles.title}>Match {matchIdShort}</h1>
       <p className={styles.versus}>
-        <strong style={{ color: warriorText(0) }}>{payload.red_username}</strong> vs{' '}
-        <strong style={{ color: warriorText(1) }}>{payload.blue_username}</strong>
+        {payload.players.map((p, i) => (
+          <span key={p.seat}>
+            {i > 0 && ' vs '}
+            <strong style={{ color: warriorText(p.seat) }}>{p.username}</strong>
+          </span>
+        ))}
       </p>
 
       {parseError && (
@@ -96,8 +109,8 @@ export default function MatchViewerPage() {
       </div>
 
       <div className={styles.warriors}>
-        {warriors.map((w, i) => (
-          <span key={i} style={{ color: warriorText(i) }}>
+        {warriors.map((w) => (
+          <span key={w.seat} style={{ color: warriorText(w.seat) }}>
             {w.name} — {w.alive ? `${w.procs} proc${w.procs === 1 ? '' : 's'}` : 'dead'}
           </span>
         ))}

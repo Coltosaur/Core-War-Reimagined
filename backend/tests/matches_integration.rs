@@ -72,31 +72,42 @@ async fn insert_warrior(pool: &PgPool, user_id: Uuid, source: &str) -> Uuid {
     .unwrap()
 }
 
-/// Inserts a match row `secs_ago` seconds in the past so ordering is deterministic.
+/// Inserts an unrated tie `secs_ago` seconds in the past (so ordering is
+/// deterministic) with seat 0 = `seat0` and seat 1 = `seat1`, each a
+/// `(warrior, user)` pair.
 async fn insert_match(
     pool: &PgPool,
-    (red_w, red_u): (Uuid, Uuid),
-    (blue_w, blue_u): (Uuid, Uuid),
+    seat0: (Uuid, Uuid),
+    seat1: (Uuid, Uuid),
     secs_ago: i32,
 ) -> Uuid {
-    sqlx::query_scalar(
-        "INSERT INTO matches (red_warrior_id, blue_warrior_id, red_user_id, blue_user_id, \
-           result, steps_taken, rated, created_at) \
-         VALUES ($1, $2, $3, $4, 'tie', 80000, FALSE, now() - make_interval(secs => $5)) \
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO matches (outcome, steps_taken, rated, created_at) \
+         VALUES ('tie', 80000, FALSE, now() - make_interval(secs => $1)) \
          RETURNING id",
     )
-    .bind(red_w)
-    .bind(blue_w)
-    .bind(red_u)
-    .bind(blue_u)
     .bind(secs_ago as f64)
     .fetch_one(pool)
     .await
-    .unwrap()
+    .unwrap();
+    for (seat, (warrior, user)) in [seat0, seat1].into_iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO match_participants (match_id, seat, user_id, warrior_id, rated) \
+             VALUES ($1, $2, $3, $4, FALSE)",
+        )
+        .bind(id)
+        .bind(seat as i16)
+        .bind(user)
+        .bind(warrior)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    id
 }
 
-fn submit_body(red: Uuid, blue: Uuid) -> Value {
-    json!({"red_warrior_id": red, "blue_warrior_id": blue})
+fn submit_body(seat0: Uuid, seat1: Uuid) -> Value {
+    json!({"warrior_ids": [seat0, seat1]})
 }
 
 fn ids(json: &Value) -> Vec<String> {
@@ -114,18 +125,25 @@ fn keys(v: &Value) -> Vec<&str> {
     k
 }
 
-const MATCH_KEYS: [&str; 11] = [
-    "blue_user_id",
-    "blue_warrior_id",
+const MATCH_KEYS: [&str; 9] = [
     "core_size",
     "created_at",
     "id",
     "max_steps",
+    "outcome",
+    "participants",
     "rated",
-    "red_user_id",
-    "red_warrior_id",
-    "result",
     "steps_taken",
+    "winner_seat",
+];
+
+const PARTICIPANT_KEYS: [&str; 6] = [
+    "rating_after",
+    "rating_before",
+    "seat",
+    "user_id",
+    "username",
+    "warrior_id",
 ];
 
 // =============================================================================
@@ -160,24 +178,35 @@ async fn submit_runs_battle_and_returns_created_record(pool: PgPool) {
     let router = app(pool.clone());
     let (alice, cookies) = register(&router, "alice").await;
     let (bob, _) = register(&router, "bob").await;
-    let red = insert_warrior(&pool, alice, DWARF).await;
-    let blue = insert_warrior(&pool, bob, MICE_LITE).await;
+    let w0 = insert_warrior(&pool, alice, DWARF).await;
+    let w1 = insert_warrior(&pool, bob, MICE_LITE).await;
 
     let (status, json) = send(
         router,
-        post_json_with_cookies("/api/matches", &submit_body(red, blue), &cookies),
+        post_json_with_cookies("/api/matches", &submit_body(w0, w1), &cookies),
     )
     .await;
 
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(keys(&json), MATCH_KEYS);
-    assert_eq!(json["red_warrior_id"], red.to_string());
-    assert_eq!(json["blue_warrior_id"], blue.to_string());
-    assert_eq!(json["red_user_id"], alice.to_string());
-    assert_eq!(json["blue_user_id"], bob.to_string());
+    let seats = json["participants"].as_array().unwrap();
+    assert_eq!(seats.len(), 2);
+    assert_eq!(keys(&seats[0]), PARTICIPANT_KEYS);
+    assert_eq!(seats[0]["seat"], 0);
+    assert_eq!(seats[0]["warrior_id"], w0.to_string());
+    assert_eq!(seats[0]["user_id"], alice.to_string());
+    assert_eq!(seats[0]["username"], "alice");
+    assert_eq!(seats[1]["seat"], 1);
+    assert_eq!(seats[1]["warrior_id"], w1.to_string());
+    assert_eq!(seats[1]["user_id"], bob.to_string());
+    assert_eq!(seats[1]["username"], "bob");
+    // Unrated: no rating movement recorded.
+    assert_eq!(seats[0]["rating_before"], Value::Null);
+    assert_eq!(seats[1]["rating_after"], Value::Null);
     assert_eq!(json["core_size"], 8000);
     assert_eq!(json["max_steps"], 80000);
-    assert_eq!(json["result"], "red_win");
+    assert_eq!(json["outcome"], "win");
+    assert_eq!(json["winner_seat"], 0);
     // Decisive match stops early (#87), not at max_steps.
     assert!(json["steps_taken"].as_i64().unwrap() < 80000);
     // Ad-hoc matches never move Elo, so they're unrated (#145).
@@ -192,20 +221,20 @@ async fn submit_runs_battle_and_returns_created_record(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn submit_allowed_when_caller_owns_only_blue(pool: PgPool) {
+async fn submit_allowed_when_caller_owns_only_seat_1(pool: PgPool) {
     let router = app(pool.clone());
     let (alice, _) = register(&router, "alice").await;
     let (bob, bob_cookies) = register(&router, "bob").await;
-    let red = insert_warrior(&pool, alice, DWARF).await;
-    let blue = insert_warrior(&pool, bob, MICE_LITE).await;
+    let w0 = insert_warrior(&pool, alice, DWARF).await;
+    let w1 = insert_warrior(&pool, bob, MICE_LITE).await;
 
     let (status, json) = send(
         router,
-        post_json_with_cookies("/api/matches", &submit_body(red, blue), &bob_cookies),
+        post_json_with_cookies("/api/matches", &submit_body(w0, w1), &bob_cookies),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(json["red_user_id"], alice.to_string());
+    assert_eq!(json["participants"][0]["user_id"], alice.to_string());
 }
 
 #[sqlx::test]
@@ -214,12 +243,12 @@ async fn submit_forbidden_when_caller_owns_neither(pool: PgPool) {
     let (alice, _) = register(&router, "alice").await;
     let (bob, _) = register(&router, "bob").await;
     let (_, carol_cookies) = register(&router, "carol").await;
-    let red = insert_warrior(&pool, alice, DWARF).await;
-    let blue = insert_warrior(&pool, bob, MICE_LITE).await;
+    let w0 = insert_warrior(&pool, alice, DWARF).await;
+    let w1 = insert_warrior(&pool, bob, MICE_LITE).await;
 
     let (status, json) = send(
         router,
-        post_json_with_cookies("/api/matches", &submit_body(red, blue), &carol_cookies),
+        post_json_with_cookies("/api/matches", &submit_body(w0, w1), &carol_cookies),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -239,7 +268,7 @@ async fn submit_unknown_warrior_is_404(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(json["error"], "Red warrior not found");
+    assert_eq!(json["error"], "Warrior 1 not found");
 
     let (status, json) = send(
         router,
@@ -247,7 +276,7 @@ async fn submit_unknown_warrior_is_404(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(json["error"], "Blue warrior not found");
+    assert_eq!(json["error"], "Warrior 2 not found");
 }
 
 #[sqlx::test]
@@ -266,7 +295,7 @@ async fn submit_unparseable_source_is_400_and_not_persisted(pool: PgPool) {
     assert!(json["error"]
         .as_str()
         .unwrap()
-        .starts_with("Red warrior parse error"));
+        .starts_with("Warrior 1 parse error"));
 
     let (status, json) = send(
         router,
@@ -277,7 +306,7 @@ async fn submit_unparseable_source_is_400_and_not_persisted(pool: PgPool) {
     assert!(json["error"]
         .as_str()
         .unwrap()
-        .starts_with("Blue warrior parse error"));
+        .starts_with("Warrior 2 parse error"));
 
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM matches")
         .fetch_one(&pool)
@@ -287,14 +316,34 @@ async fn submit_unparseable_source_is_400_and_not_persisted(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn submit_needs_exactly_two_seats(pool: PgPool) {
+    let router = app(pool.clone());
+    let (alice, cookies) = register(&router, "alice").await;
+    let w = insert_warrior(&pool, alice, DWARF).await;
+    for warrior_ids in [vec![], vec![w], vec![w, w, w]] {
+        let (status, json) = send(
+            router.clone(),
+            post_json_with_cookies(
+                "/api/matches",
+                &json!({"warrior_ids": warrior_ids}),
+                &cookies,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(json["error"], "warrior_ids must list exactly 2 warriors");
+    }
+}
+
+#[sqlx::test]
 async fn submit_malformed_body_is_rejected(pool: PgPool) {
     let router = app(pool);
     let (_, cookies) = register(&router, "alice").await;
 
     // Missing field / non-UUID: axum's Json extractor rejects with 422.
     for body in [
-        json!({"red_warrior_id": Uuid::new_v4()}),
-        json!({"red_warrior_id": "nope", "blue_warrior_id": "nope"}),
+        json!({"warrior_id": Uuid::new_v4()}),
+        json!({"warrior_ids": ["nope", "nope"]}),
     ] {
         let (status, _) = send(
             router.clone(),
@@ -324,7 +373,8 @@ async fn get_match_by_id_and_404(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(keys(&json), MATCH_KEYS);
     assert_eq!(json["id"], id.to_string());
-    assert_eq!(json["result"], "tie");
+    assert_eq!(json["outcome"], "tie");
+    assert_eq!(json["winner_seat"], Value::Null);
     assert_eq!(json["core_size"], 8000); // column default
     assert_eq!(json["max_steps"], 80000); // column default
 
@@ -408,15 +458,18 @@ async fn list_includes_both_sides_newest_first_and_excludes_others(pool: PgPool)
     let wb = insert_warrior(&pool, bob, DWARF).await;
     let wc = insert_warrior(&pool, carol, DWARF).await;
 
-    let as_red = insert_match(&pool, (wa, alice), (wb, bob), 30).await;
-    let as_blue = insert_match(&pool, (wb, bob), (wa, alice), 10).await;
+    let as_seat0 = insert_match(&pool, (wa, alice), (wb, bob), 30).await;
+    let as_seat1 = insert_match(&pool, (wb, bob), (wa, alice), 10).await;
     let _others = insert_match(&pool, (wb, bob), (wc, carol), 5).await;
     let mirror = insert_match(&pool, (wa, alice), (wa, alice), 20).await;
 
     let (status, json) = send(router, get_with_cookies("/api/matches", &cookies)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["total"], 3);
-    assert_eq!(ids(&json), [as_blue, mirror, as_red].map(|u| u.to_string()));
+    assert_eq!(
+        ids(&json),
+        [as_seat1, mirror, as_seat0].map(|u| u.to_string())
+    );
     assert_eq!(keys(&json["matches"][0]), MATCH_KEYS);
 }
 

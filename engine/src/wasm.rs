@@ -225,6 +225,13 @@ impl WasmParsedWarrior {
     pub fn instruction_count(&self) -> usize {
         self.inner.instructions().len()
     }
+
+    /// The warrior as fully explicit Redcode (`MOV.I $0, $1`, numbers in
+    /// place of labels) that parses back to the same warrior.
+    #[wasm_bindgen(js_name = "toRedcode")]
+    pub fn to_redcode(&self) -> String {
+        self.inner.to_redcode()
+    }
 }
 
 // ─── MatchState wrapper ─────────────────────────────────────────────

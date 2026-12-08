@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../api/useAuth';
 import alertStyles from '../../components/alert.module.css';
@@ -6,58 +6,68 @@ import controls from '../../components/controls.module.css';
 import gridStyles from '../../core/CoreGrid.module.css';
 import { warriorText } from '../../core/warriorColors';
 import { matchOutcome } from './matchOutcome';
-import { normalizeMatchStart, type MatchStartPayload } from './matchPayloads';
+import { useMatchPayload } from './useMatchPayload';
 import { useMatchReplay } from './useMatchReplay';
 import styles from './MatchViewerPage.module.css';
 
 export default function MatchViewerPage() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams<{ matchId: string }>();
 
-  // Match payload comes from the lobby via router state. Reload-without-state
-  // bounces back to the lobby (spectator-join via deep-link is issue #51).
-  // Normalized here too (the lobby already normalizes) because router state
-  // survives reloads: history saved by an older frontend may hold the
-  // pre-#121 red/blue shape.
-  const rawPayload =
-    (location.state as { matchStart?: MatchStartPayload } | null)?.matchStart ?? null;
-  const payload = useMemo(
-    () => (rawPayload ? normalizeMatchStart(rawPayload) : null),
-    [rawPayload],
+  // Live from the lobby's router state, or fetched from the persisted
+  // snapshot on a reload / shared link (#176).
+  const source = useMatchPayload(
+    params.matchId,
+    location.state,
+    authLoading ? undefined : (user?.user_id ?? null),
   );
+  const payload = source.status === 'ready' ? source.payload : null;
 
   useEffect(() => {
-    if (!payload) {
+    if (source.status === 'gone') {
       navigate('/lobby', { replace: true });
     }
-  }, [payload, navigate]);
+  }, [source.status, navigate]);
 
   const { ready, currentStep, totalSteps, warriors, finished, parseError, gridRef } =
     useMatchReplay(payload);
 
-  if (!payload) {
+  if (source.status === 'gone') {
     return (
       <div className={styles.page}>
-        <p className={styles.redirect}>No active match — redirecting to lobby…</p>
+        <p className={styles.redirect}>No such match — redirecting to lobby…</p>
       </div>
     );
   }
 
-  const matchIdShort = params.matchId?.slice(0, 8) ?? payload.match_id.slice(0, 8);
-  const outcome = matchOutcome(
-    payload.outcome,
-    payload.winner_seat,
-    payload.players,
-    user?.username,
-  );
+  if (source.status === 'unavailable') {
+    return (
+      <div className={styles.page}>
+        <h1 className={styles.title}>Match {params.matchId?.slice(0, 8)}</h1>
+        <p role="alert" className={alertStyles.error}>
+          {source.message}
+        </p>
+        <button className={controls.button} onClick={() => navigate('/lobby')}>
+          Back to Lobby
+        </button>
+      </div>
+    );
+  }
 
+  const matchIdShort = params.matchId?.slice(0, 8) ?? payload?.match_id.slice(0, 8);
+  const outcome = payload
+    ? matchOutcome(payload.outcome, payload.winner_seat, payload.players, user?.username)
+    : null;
+
+  // The grid stays mounted while the replay loads: the renderer attaches to
+  // it on first render.
   return (
     <div className={styles.page}>
       <h1 className={styles.title}>Match {matchIdShort}</h1>
       <p className={styles.versus}>
-        {payload.players.map((p, i) => (
+        {payload?.players.map((p, i) => (
           <span key={p.seat}>
             {i > 0 && ' vs '}
             <strong style={{ color: warriorText(p.seat) }}>{p.username}</strong>
@@ -75,10 +85,12 @@ export default function MatchViewerPage() {
         <div ref={gridRef} className={`${gridStyles.grid} ${styles.replayGrid}`} />
 
         {!ready && !parseError && (
-          <div className={`${styles.overlay} ${styles.loading}`}>Loading engine…</div>
+          <div className={`${styles.overlay} ${styles.loading}`}>
+            {payload ? 'Loading engine…' : 'Loading replay…'}
+          </div>
         )}
 
-        {finished && (
+        {finished && outcome && (
           <div className={`${styles.overlay} ${styles.finished}`}>
             <div role="status" className={styles.resultCard}>
               <p className={styles.headline} style={{ color: outcome.color }}>
@@ -105,7 +117,8 @@ export default function MatchViewerPage() {
         <span>
           step {currentStep.toLocaleString()} / {totalSteps.toLocaleString()}
         </span>
-        <span>{payload.steps_per_sec.toLocaleString()} steps/sec</span>
+        {payload && <span>{payload.steps_per_sec.toLocaleString()} steps/sec</span>}
+        {source.status === 'ready' && !source.live && <span>replay</span>}
       </div>
 
       <div className={styles.warriors}>

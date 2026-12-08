@@ -50,6 +50,11 @@ describe('normalizeMatchStart', () => {
     expect(normalizeMatchStart(legacyStart)).toEqual(normalizeMatchStart(seatedStart));
   });
 
+  it('passes the ruleset through, and omits it for legacy payloads', () => {
+    expect(normalizeMatchStart({ ...seatedStart, ruleset: 'tiny' })?.ruleset).toBe('tiny');
+    expect(normalizeMatchStart(legacyStart)).not.toHaveProperty('ruleset');
+  });
+
   it('prefers the seated fields when a transition backend sends both', () => {
     const both = { ...legacyStart, ...seatedStart };
     expect(normalizeMatchStart(both)).toEqual(normalizeMatchStart(seatedStart));

@@ -215,6 +215,19 @@ export class MatchState {
   free(): void {}
 }
 
+/** Benchmark rounds: all ties by default; tests override with mockImplementation. */
+export const runRounds = vi.fn(
+  (_c: MatchConfig, _a: unknown, _b: unknown, _seed: number, _start: number, count: number) => {
+    void [_c, _a, _b, _seed, _start];
+    return new Uint32Array([0, count, 0]);
+  },
+);
+
+/** Deterministic stand-in (not the engine's SplitMix64 stream). */
+export const roundSeed = vi.fn((seed: number, round: number) => (seed + round * 7919) % 2 ** 53);
+
+export const roundAFirst = vi.fn((round: number) => round % 2 === 0);
+
 export type ParsedWarrior = ReturnType<typeof parseWarrior>;
 
 const init = vi.fn(() => Promise.resolve());

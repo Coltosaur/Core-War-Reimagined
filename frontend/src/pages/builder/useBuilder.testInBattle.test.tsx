@@ -103,3 +103,42 @@ describe('handleTestInBattle with a saved server warrior', () => {
     expect(result.current.dirty).toBe(true);
   });
 });
+
+describe('handleBenchmark', () => {
+  it('saves edits the same way, then opens the Benchmark with the warrior preselected', async () => {
+    setServerOwner('u1');
+    vi.mocked(api.createWarrior).mockResolvedValue(sw('s3', 'Bench', 'MOV.I $0, $1'));
+    await createServerWarrior('Bench', 'MOV.I $0, $1');
+
+    const { result } = renderHook(() => useBuilder(), { wrapper });
+    act(() => result.current.handleSelect('server:s3'));
+    await waitFor(() => expect(result.current.source).toBe('MOV.I $0, $1'));
+    act(() => result.current.handleSourceChange('DAT #0, #0'));
+
+    vi.mocked(api.updateWarrior).mockResolvedValue(sw('s3', 'Bench', 'DAT #0, #0'));
+    await act(async () => {
+      await result.current.handleBenchmark();
+    });
+
+    expect(api.updateWarrior).toHaveBeenCalledWith('s3', { name: 'Bench', source: 'DAT #0, #0' });
+    expect(navigate).toHaveBeenCalledWith('/benchmark?warrior=server%3As3');
+  });
+
+  it('stays put if the save fails', async () => {
+    setServerOwner('u1');
+    vi.mocked(api.createWarrior).mockResolvedValue(sw('s4', 'Bench', 'MOV.I $0, $1'));
+    await createServerWarrior('Bench', 'MOV.I $0, $1');
+
+    const { result } = renderHook(() => useBuilder(), { wrapper });
+    act(() => result.current.handleSelect('server:s4'));
+    await waitFor(() => expect(result.current.source).toBe('MOV.I $0, $1'));
+    act(() => result.current.handleSourceChange('DAT #0, #0'));
+
+    vi.mocked(api.updateWarrior).mockRejectedValue(new Error('offline'));
+    await act(async () => {
+      await result.current.handleBenchmark();
+    });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(result.current.dirty).toBe(true);
+  });
+});

@@ -12,6 +12,7 @@ type Props = {
   onDuplicate: () => void;
   onDelete: () => void;
   onTestInBattle: () => void;
+  onBenchmark: () => void;
   onImport: (name: string, source: string) => void;
   source: string;
 };
@@ -35,6 +36,7 @@ export default function EditorToolbar({
   onDuplicate,
   onDelete,
   onTestInBattle,
+  onBenchmark,
   onImport,
   source,
 }: Props) {
@@ -102,6 +104,9 @@ export default function EditorToolbar({
       <input ref={fileInputRef} type="file" accept=".red,.rd" hidden onChange={handleFileChange} />
       <button type="button" className={button} onClick={onTestInBattle} disabled={!selected}>
         Test in Battlefield &rarr;
+      </button>
+      <button type="button" className={button} onClick={onBenchmark} disabled={!selected}>
+        Benchmark &rarr;
       </button>
     </div>
   );

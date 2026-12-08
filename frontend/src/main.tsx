@@ -24,6 +24,8 @@ const ProfilePage = React.lazy(() => import('./pages/profile/ProfilePage'));
 // eslint-disable-next-line react-refresh/only-export-components
 const LobbyPage = React.lazy(() => import('./pages/LobbyPage'));
 // eslint-disable-next-line react-refresh/only-export-components
+const BenchmarkPage = React.lazy(() => import('./pages/benchmark/BenchmarkPage'));
+// eslint-disable-next-line react-refresh/only-export-components
 const MatchViewerPage = React.lazy(() => import('./pages/match/MatchViewerPage'));
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
@@ -38,6 +40,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               element={
                 <Suspense>
                   <BattlefieldPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/benchmark"
+              element={
+                <Suspense>
+                  <BenchmarkPage />
                 </Suspense>
               }
             />

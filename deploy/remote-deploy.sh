@@ -49,10 +49,13 @@ export BACKEND_IMAGE_TAG
 # app network (all services, or the ones named). See restart_stack for why
 # this happens.
 missing_aliases() {
-    local svc id aliases missing=()
-    for svc in ${@:-$(./compose.sh config --services)}; do
+    local svc id aliases svcs=("$@") missing=()
+    if [[ ${#svcs[@]} -eq 0 ]]; then
+        mapfile -t svcs < <(./compose.sh config --services)
+    fi
+    for svc in "${svcs[@]}"; do
         id=$(./compose.sh ps -aq "$svc")
-        aliases=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{join .Aliases " "}} {{end}}' $id 2>/dev/null || true)
+        aliases=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{join .Aliases " "}} {{end}}' "$id" 2>/dev/null || true)
         [[ " $aliases " == *" $svc "* ]] || missing+=("$svc")
     done
     echo "${missing[*]}"

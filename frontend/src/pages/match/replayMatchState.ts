@@ -18,11 +18,16 @@ export function replayMatchState(
     return new MatchState(payload.core_size, payload.max_steps);
   }
   const config = MatchConfig.preset(payload.ruleset);
-  if (config.coreSize !== payload.core_size || config.maxSteps !== payload.max_steps) {
-    throw new Error(
-      `ruleset ${payload.ruleset} is ${config.coreSize}/${config.maxSteps}, ` +
-        `but the match says ${payload.core_size}/${payload.max_steps}`,
-    );
+  try {
+    if (config.coreSize !== payload.core_size || config.maxSteps !== payload.max_steps) {
+      throw new Error(
+        `ruleset ${payload.ruleset} is ${config.coreSize}/${config.maxSteps}, ` +
+          `but the match says ${payload.core_size}/${payload.max_steps}`,
+      );
+    }
+    return MatchState.withConfig(config);
+  } finally {
+    // withConfig copies what it needs; the wasm-side config isn't owned by JS GC.
+    config.free();
   }
-  return MatchState.withConfig(config);
 }

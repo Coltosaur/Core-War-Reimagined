@@ -266,7 +266,9 @@ for (const [label, events] of [
   // match:start described: same seats, sources, start positions, outcome.
   const replay = findEvent(events, 'match:replay');
   const start = findEvent(events, 'match:start')?.data;
-  if (!replay || replay.data.status !== 200 || !start) {
+  if (!start) {
+    failures.push(`${label} has no match:start to compare the replay with`);
+  } else if (!replay || replay.data.status !== 200) {
     failures.push(`${label} GET /api/matches/:id/replay → status ${replay?.data.status}`);
   } else {
     const pick = (p) => ({ seat: p.seat, username: p.username, source: p.warrior_source, start: p.start });

@@ -11,14 +11,18 @@ import { useMatchReplay } from './useMatchReplay';
 import styles from './MatchViewerPage.module.css';
 
 export default function MatchViewerPage() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams<{ matchId: string }>();
 
   // Live from the lobby's router state, or fetched from the persisted
   // snapshot on a reload / shared link (#176).
-  const source = useMatchPayload(params.matchId, location.state, user?.user_id);
+  const source = useMatchPayload(
+    params.matchId,
+    location.state,
+    authLoading ? undefined : (user?.user_id ?? null),
+  );
   const payload = source.status === 'ready' ? source.payload : null;
 
   useEffect(() => {

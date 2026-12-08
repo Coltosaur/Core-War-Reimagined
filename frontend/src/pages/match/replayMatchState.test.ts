@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const preset = vi.fn();
 const withConfig = vi.fn();
 const plain = vi.fn();
+const free = vi.fn();
 
 vi.mock('core-war-engine', () => ({
   MatchConfig: { preset: (id: string) => preset(id) },
@@ -20,14 +21,19 @@ describe('replayMatchState', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     preset.mockImplementation((id: string) =>
-      id === 'nano' ? { coreSize: 80, maxSteps: 800 } : { coreSize: 8000, maxSteps: 80000 },
+      id === 'nano'
+        ? { coreSize: 80, maxSteps: 800, free }
+        : { coreSize: 8000, maxSteps: 80000, free },
     );
   });
 
   it('builds from the preset so per-ruleset limits apply', () => {
     replayMatchState({ ruleset: 'nano', core_size: 80, max_steps: 800 });
     expect(preset).toHaveBeenCalledWith('nano');
-    expect(withConfig).toHaveBeenCalledWith({ coreSize: 80, maxSteps: 800 });
+    expect(withConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ coreSize: 80, maxSteps: 800 }),
+    );
+    expect(free).toHaveBeenCalledOnce();
     expect(plain).not.toHaveBeenCalled();
   });
 
@@ -36,6 +42,7 @@ describe('replayMatchState', () => {
       /ruleset nano is 80\/800/,
     );
     expect(withConfig).not.toHaveBeenCalled();
+    expect(free).toHaveBeenCalledOnce();
   });
 
   it('keeps the plain constructor for pre-ruleset payloads', () => {

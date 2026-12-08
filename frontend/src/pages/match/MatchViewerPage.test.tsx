@@ -18,6 +18,9 @@ const mockUseAuth = vi.mocked(useAuthModule.useAuth);
 const mockUseMatchReplay = vi.mocked(replayModule.useMatchReplay);
 const mockGetMatchReplay = vi.mocked(matchesApi.getMatchReplay);
 
+// Still playing when the tests run, so router state counts as live.
+const LIVE_START = Date.now() + 60_000;
+
 const payload: MatchStartPayload = {
   match_id: 'abcdef12-3456-7890-abcd-ef1234567890',
   players: [
@@ -29,7 +32,7 @@ const payload: MatchStartPayload = {
   steps_taken: 1234,
   outcome: 'win',
   winner_seat: 0,
-  playback_start_time_ms: 0,
+  playback_start_time_ms: LIVE_START,
   steps_per_sec: 5000,
 };
 
@@ -47,7 +50,7 @@ const legacyPayload = {
   blue_start: 4000,
   steps_taken: 1234,
   result: 'red_win',
-  playback_start_time_ms: 0,
+  playback_start_time_ms: LIVE_START,
   steps_per_sec: 5000,
 } as unknown as MatchStartPayload;
 
@@ -149,6 +152,27 @@ describe('MatchViewerPage', () => {
       renderViewer(null);
       expect(await screen.findByRole('alert')).toHaveTextContent('Log in to watch this replay.');
     });
+  });
+
+  it('replays the stored snapshot when router state is from a finished match', async () => {
+    // A browser reload keeps router state; once the live playback is over,
+    // the viewer must replay from the start, not jump to the end.
+    mockGetMatchReplay.mockResolvedValue({
+      ...payload,
+      ruleset: 'standard',
+      placement_seed: 1,
+    });
+    renderViewer({ matchStart: { ...payload, playback_start_time_ms: 0 } });
+    expect(await screen.findByText('replay')).toBeInTheDocument();
+    expect(mockGetMatchReplay).toHaveBeenCalledWith(payload.match_id);
+  });
+
+  it('waits for auth to resolve before fetching (one fetch per cold load)', () => {
+    mockUseAuth.mockReturnValue(authState({ loading: true }));
+    mockUseMatchReplay.mockReturnValue(replayState({ ready: false }));
+    renderViewer(null);
+    expect(mockGetMatchReplay).not.toHaveBeenCalled();
+    expect(screen.getByText('Loading replay…')).toBeInTheDocument();
   });
 
   it('does not fetch when the lobby handed over the live payload', () => {

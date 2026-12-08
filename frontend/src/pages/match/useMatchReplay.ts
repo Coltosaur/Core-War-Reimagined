@@ -39,6 +39,19 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
   const [finished, setFinished] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
+  // A new payload (the viewer logged in again, or a live match handed over
+  // to its stored replay) starts from scratch: reset during render, the
+  // React-recommended way to derive state from a changed prop.
+  const [prevPayload, setPrevPayload] = useState(payload);
+  if (payload !== prevPayload) {
+    setPrevPayload(payload);
+    setReady(false);
+    setFinished(false);
+    setCurrentStep(0);
+    setWarriors([]);
+    setParseError(null);
+  }
+
   // A callback ref (state, not a ref object): the grid element can appear
   // after the first render (e.g. a replay that loads once the viewer logs
   // in), and the renderer must mount whenever it does.
@@ -111,6 +124,9 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
 
     return () => {
       cancelled = true;
+      // The match belongs to this payload: free its wasm memory with it.
+      matchRef.current?.free();
+      matchRef.current = null;
     };
   }, [payload, syncWarriors]);
 

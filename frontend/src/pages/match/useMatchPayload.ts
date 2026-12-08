@@ -17,23 +17,35 @@ export type MatchPayloadState =
 /**
  * Where the viewer's replay comes from (#176):
  *
- * 1. Router state, when the lobby navigated here on `match:start`. That's
- *    the live case: playback follows the server's clock.
- * 2. Otherwise (a reload, a shared link, a new tab) the persisted snapshot
- *    from `GET /api/matches/:id/replay`, replayed from step 0 now.
+ * 1. Router state, when the lobby navigated here on `match:start` and the
+ *    match is still playing. That's the live case: playback follows the
+ *    server's clock. Router state survives a browser reload, so a reload
+ *    mid-match rejoins the live playback.
+ * 2. Otherwise (a reload after the match ended, a shared link, a new tab)
+ *    the persisted snapshot from `GET /api/matches/:id/replay`, replayed
+ *    from step 0 now. Without this, reloading a finished match would jump
+ *    straight to its end.
  */
 export function useMatchPayload(
   matchId: string | undefined,
   routerState: unknown,
-  /** Who's signed in; a change (e.g. logging in on this page) refetches. */
-  viewerId: string | undefined,
+  /**
+   * Who's signed in: `undefined` while auth is still resolving (nothing is
+   * fetched yet, so a cold load fetches once), `null` when signed out. A
+   * change (e.g. logging in on this page) refetches.
+   */
+  viewerId: string | null | undefined,
 ): MatchPayloadState {
+  // When this page instance mounted: router state counts as live only if
+  // the match was still playing then.
+  const [mountedAt] = useState(() => Date.now());
   const fromState = useMemo(() => {
     const raw = (routerState as { matchStart?: unknown } | null)?.matchStart;
     // Normalized here because router state survives reloads: history saved
     // by a pre-#121 frontend may hold the legacy red/blue shape.
-    return raw ? normalizeMatchStart(raw as Parameters<typeof normalizeMatchStart>[0]) : null;
-  }, [routerState]);
+    const live = raw ? normalizeMatchStart(raw as Parameters<typeof normalizeMatchStart>[0]) : null;
+    return live && mountedAt < playbackEndMs(live) ? live : null;
+  }, [routerState, mountedAt]);
 
   // Each result is tagged with the request it answers, so a stale one (from
   // a previous match or a previous viewer) reads as still loading instead
@@ -42,7 +54,7 @@ export function useMatchPayload(
   const [fetched, setFetched] = useState<{ key: string; state: MatchPayloadState } | null>(null);
 
   useEffect(() => {
-    if (fromState || !matchId) return;
+    if (fromState || !matchId || viewerId === undefined) return;
     let cancelled = false;
     const settle = (state: MatchPayloadState) => {
       if (!cancelled) setFetched({ key: requestKey, state });
@@ -73,9 +85,14 @@ export function useMatchPayload(
     return () => {
       cancelled = true;
     };
-  }, [fromState, matchId, requestKey]);
+  }, [fromState, matchId, viewerId, requestKey]);
 
   if (fromState) return { status: 'ready', payload: fromState, live: true };
   if (!matchId) return { status: 'gone' };
   return fetched?.key === requestKey ? fetched.state : { status: 'loading' };
+}
+
+/** Wall-clock time the live playback of `p` reaches its last step. */
+export function playbackEndMs(p: MatchStartPayload): number {
+  return p.playback_start_time_ms + (p.steps_taken * 1000) / p.steps_per_sec;
 }

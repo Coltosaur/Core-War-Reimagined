@@ -567,3 +567,23 @@ async fn deleting_a_warrior_keeps_its_matches(pool: PgPool) {
     .unwrap();
     assert_eq!(warrior, None);
 }
+
+#[sqlx::test]
+async fn a_user_with_match_history_cannot_be_silently_deleted(pool: PgPool) {
+    // ON DELETE RESTRICT: deleting a player must not quietly strip their
+    // seat out of other people's matches.
+    let s = seed_users_and_warriors(&pool, DWARF, MICE_LITE).await;
+    persist(&pool, Uuid::new_v4(), &s, DWARF, MICE_LITE)
+        .await
+        .unwrap();
+    let delete = sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(s.seat0_user)
+        .execute(&pool)
+        .await;
+    assert!(delete.is_err());
+    let seats: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM match_participants")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(seats, 2);
+}

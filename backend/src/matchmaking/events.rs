@@ -282,6 +282,13 @@ fn socket_is_live(io: &SocketIo, socket_id: &str) -> bool {
 }
 
 async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) {
+    // Two seats until melee exists; the queue only ever pairs two. Checked
+    // before anything joins a room, so a bad pairing leaves no trace.
+    let [first, second] = &players[..] else {
+        error!("matchmaking produced {} seats, expected 2", players.len());
+        return;
+    };
+
     let mut sources = Vec::with_capacity(players.len());
     for (seat, p) in players.iter().enumerate() {
         match sqlx::query_scalar::<_, String>("SELECT source FROM warriors WHERE id = $1")
@@ -334,12 +341,6 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, players: Vec<QueueEntry>) 
     for socket in &sockets {
         let _ = socket.join(room.clone());
     }
-
-    // Two seats until melee exists; the queue only ever pairs two.
-    let [first, second] = &players[..] else {
-        error!("matchmaking produced {} seats, expected 2", players.len());
-        return;
-    };
 
     let found_event = MatchFound {
         match_id: match_id.clone(),

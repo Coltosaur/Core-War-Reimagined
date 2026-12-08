@@ -14,7 +14,11 @@ ALTER TABLE matches ADD CONSTRAINT matches_id_rated_key UNIQUE (id, rated);
 CREATE TABLE match_participants (
     match_id      UUID     NOT NULL,
     seat          SMALLINT NOT NULL CHECK (seat >= 0),
-    user_id       UUID     NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    -- RESTRICT, not CASCADE: removing one player's seat would leave matches
+    -- with fewer seats than were played (or none). Nothing deletes users
+    -- today; whoever adds account deletion must decide what happens to
+    -- that user's match history explicitly.
+    user_id       UUID     NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     -- Deleting a warrior no longer erases the matches it played (it used to
     -- cascade the whole match row away, silently rewriting both players'
     -- W/L/T while their Elo kept the result). The seat stays; the link goes.

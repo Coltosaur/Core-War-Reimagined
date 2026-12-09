@@ -701,7 +701,7 @@ the human cadence for those.
 | **Quarterly** | `fail2ban` jail health | `ssh colt@<droplet> 'sudo fail2ban-client status sshd'` — confirm the `sshd` jail is active and ban counts look sane. |
 | **Yearly** | Rotate GHCR pull PAT | The `corewar-droplet-pull` PAT (Section 5b) is set to 1-year expiry. Calendar reminder when issued; rotate by generating a new PAT, `docker login` on the droplet, then revoke the old. |
 | **Yearly** | Rotate JWT secret | `JWT_SECRET` in droplet `.env.production`. Rotation invalidates all live sessions — schedule a low-traffic window. |
-| **On backup rollout** | Verify restore path | Once backups exist (currently in §"What's NOT here yet"), quarterly: pick a recent snapshot, restore into a scratch container, confirm `psql -c '\dt'` shows the expected tables. A backup that's never been restored is a wish, not a backup. |
+| **Quarterly** | Verify a backup restores | `~/corewar/restore-check.sh` on a recent dump, pulled back from B2 rather than the local copy (§9c). Also check `backups/backup.log` for failed nights. A backup that's never been restored is a wish, not a backup. |
 
 If `cargo audit` flags a new advisory:
 
@@ -780,11 +780,79 @@ the backend before it and the one after it:
 - Never edit an applied migration: the startup check refuses edited
   migrations. Write a new one.
 
+### 9c. Backups and restore (#75)
+
+The postgres volume survives `down` and reboots, but not the droplet
+itself. Two layers cover that, and they're independent:
+
+- **Nightly `pg_dump`** (`~/corewar/backup.sh`, shipped by every deploy).
+  It dumps through the running postgres container, checks that the dump
+  lists every core table, keeps 14 days locally in `~/corewar/backups/`
+  (mode 700), and can copy each dump off the droplet with rclone. This is
+  the layer for "I dropped the wrong table": a fine-grained, DB-only
+  restore.
+- **DigitalOcean weekly droplet backups** (control panel → droplet →
+  Backups → Enable, about 20% of the droplet price). This is the layer
+  for "the droplet is gone". It needs nothing on the box.
+
+A dump that stays on the droplet dies with it, so the off-site copy is
+what makes `pg_dump` a real backup.
+
+**One-time setup (on the droplet):**
+
+```bash
+# 1. Off-site target (Backblaze B2, or any rclone remote).
+sudo apt install rclone
+rclone config            # new remote "b2": type b2, an application key
+                         # scoped to ONE bucket (e.g. corewar-backups)
+# In the B2 bucket settings, add a lifecycle rule that deletes
+# old versions after 30 days.
+
+# 2. A first run by hand: must end with "==> done".
+BACKUP_RCLONE_REMOTE=b2:corewar-backups ~/corewar/backup.sh
+
+# 3. Nightly at 03:17 UTC.
+crontab -e
+# 17 3 * * * BACKUP_RCLONE_REMOTE=b2:corewar-backups ~/corewar/backup.sh >>~/corewar/backups/backup.log 2>&1
+```
+
+`backup.sh` exits non-zero on any failure (a compose error, an empty
+dump, a missing table, a failed upload) and never leaves a partial file
+under a `.dump` name. Check `~/corewar/backups/backup.log` after the first
+few nights. The required-table list in the script must grow with the
+schema: a new core table belongs there.
+
+**Prove a dump restores** (no effect on the running stack; it uses a
+throwaway container):
+
+```bash
+~/corewar/restore-check.sh ~/corewar/backups/corewar-<stamp>.dump
+# prints row counts per table, the newest migration, and "restore OK"
+```
+
+**Restore into production** (data loss, or a new droplet after §§1–7 and
+a first deploy):
+
+```bash
+cd ~/corewar
+./backup.sh                                  # dump the current state first
+./compose.sh stop backend
+./compose.sh exec -T postgres sh -c \
+  'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists \
+     --no-owner --single-transaction --exit-on-error' \
+  < backups/corewar-<stamp>.dump
+# A dump older than the image: bring the schema forward (9b).
+./compose.sh run --rm --no-deps -T backend core-war-migrate </dev/null
+./compose.sh up -d backend
+curl -fsS https://api.<your-domain>/health
+```
+
+`--single-transaction` means a failed restore changes nothing. To restore
+from B2 on a fresh box, first `rclone copy b2:corewar-backups/<file>
+~/corewar/backups/`.
+
 ## What's NOT here (yet)
 
-- **Database backups.** Volumes survive `down`, but the droplet does not.
-  Will add either DO managed snapshots ($1.20/mo) or a `pg_dump`-to-
-  Backblaze-B2 cron job. Tracked in #75.
 - **Redis check in `/health/deep`.** Currently only Postgres is probed;
   adding Redis means restructuring `AppState`. Tracked in #76.
 - **Zero-downtime deploys** (blue/green or rolling). Current `docker

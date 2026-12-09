@@ -197,3 +197,17 @@ async fn non_numeric_query_is_400(pool: PgPool) {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{q}");
     }
 }
+
+#[sqlx::test]
+async fn a_page_past_any_offset_is_empty_not_an_error(pool: PgPool) {
+    let router = app(pool);
+    let max = i64::MAX;
+    let (status, json) = get_json(
+        &router,
+        &format!("/api/leaderboard?page={max}&per_page=100"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["entries"], json!([]));
+    assert_eq!(json["page"], max);
+}

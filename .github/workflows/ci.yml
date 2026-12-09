@@ -263,6 +263,10 @@ jobs:
       - name: Rollback test
         run: bash deploy/test/remote-deploy.test.sh
 
+      # Backup + restore (#75), against a real throwaway postgres.
+      - name: Backup test
+        run: bash deploy/test/backup.test.sh
+
   audit:
     name: Supply-chain audit (cargo + npm)
     runs-on: ubuntu-latest

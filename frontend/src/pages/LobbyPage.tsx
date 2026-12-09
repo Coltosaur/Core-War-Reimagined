@@ -18,6 +18,7 @@ import {
   type MatchFoundData,
   type MatchResultData,
 } from './match/matchPayloads';
+import LiveMatchList from './lobby/LiveMatchList';
 import styles from './LobbyPage.module.css';
 
 function serverUuid(w: Warrior): string | null {
@@ -184,6 +185,7 @@ export default function LobbyPage() {
       <div className={styles.page}>
         <h1 className={styles.title}>Ranked Play</h1>
         <p className={styles.hint}>Save a warrior in the Builder to enter matchmaking.</p>
+        <LiveMatchList />
       </div>
     );
   }
@@ -261,6 +263,8 @@ export default function LobbyPage() {
           </button>
         </div>
       )}
+
+      {phase !== 'matched' && <LiveMatchList />}
     </div>
   );
 }

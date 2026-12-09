@@ -30,6 +30,7 @@ vi.mock('socket.io-client', () => ({
 }));
 
 vi.mock('../api/useAuth');
+vi.mock('../api/matches', () => ({ listLiveMatches: vi.fn(() => Promise.resolve([])) }));
 vi.mock('../warriors/library');
 
 const mockUseAuth = vi.mocked(useAuthModule.useAuth);

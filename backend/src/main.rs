@@ -32,6 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("connected to redis");
 
     let state = AppState {
+        live: Default::default(),
         db: pool,
         config: AppConfig {
             frontend_url: config.frontend_url,

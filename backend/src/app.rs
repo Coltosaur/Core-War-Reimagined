@@ -25,6 +25,7 @@ pub fn router(
     let jwt_secret_for_socket = state.config.jwt_secret.clone();
     let queue = matchmaking::queue::RedisQueue::new(redis_conn.clone());
     let db_for_socket = state.db.clone();
+    let live_for_socket = state.live.clone();
     let (socket_layer, io) = SocketIo::new_layer();
     let io_for_handler = io.clone();
     io.ns("/", move |socket: SocketRef| {
@@ -34,6 +35,7 @@ pub fn router(
             io_for_handler.clone(),
             queue.clone(),
             db_for_socket.clone(),
+            live_for_socket.clone(),
         );
     });
 
@@ -115,6 +117,7 @@ pub fn router(
             "/api/matches",
             get(matches::handlers::list).post(matches::handlers::submit),
         )
+        .route("/api/matches/live", get(matches::handlers::live))
         .route("/api/matches/:id", get(matches::handlers::get))
         .route("/api/matches/:id/replay", get(matches::handlers::replay))
         .route("/api/profile", get(profile::handlers::me))

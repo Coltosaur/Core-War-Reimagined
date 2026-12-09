@@ -32,9 +32,11 @@ impl PageQuery {
 }
 
 impl Page {
-    /// Rows to skip (SQL `OFFSET`).
+    /// Rows to skip (SQL `OFFSET`). Saturates: `?page=` is any i64, and an
+    /// overflow used to panic (debug) or wrap negative, which Postgres
+    /// rejects (a 500). Past the end is simply an empty page.
     pub fn offset(&self) -> i64 {
-        (self.page - 1) * self.per_page
+        (self.page - 1).saturating_mul(self.per_page)
     }
 }
 
@@ -82,5 +84,6 @@ mod tests {
     fn offset_skips_earlier_pages() {
         assert_eq!(q(Some(1), Some(20)).offset(), 0);
         assert_eq!(q(Some(3), Some(20)).offset(), 40);
+        assert_eq!(q(Some(i64::MAX), Some(100)).offset(), i64::MAX);
     }
 }

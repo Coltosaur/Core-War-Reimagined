@@ -5,6 +5,7 @@ use crate::matches::store::{self, NewMatch, NewParticipant, Replay, ReplayError}
 use crate::matchmaking::live::LiveMatch;
 use crate::models::match_record::MatchRecord;
 use crate::models::warrior::Warrior;
+use crate::pagination::PageQuery;
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -50,12 +51,6 @@ fn requested_ruleset(body: &SubmitMatchRequest) -> Result<Ruleset, AppError> {
     Ok(Ruleset { preset, seed })
 }
 
-#[derive(Deserialize)]
-pub struct ListQuery {
-    pub page: Option<i64>,
-    pub per_page: Option<i64>,
-}
-
 #[derive(Serialize)]
 pub struct MatchListResponse {
     pub matches: Vec<MatchRecord>,
@@ -63,9 +58,6 @@ pub struct MatchListResponse {
     pub page: i64,
     pub per_page: i64,
 }
-
-const MAX_PAGE_SIZE: i64 = 100;
-const DEFAULT_PAGE_SIZE: i64 = 50;
 
 pub async fn submit(
     State(state): State<AppState>,
@@ -81,14 +73,9 @@ pub async fn submit(
 
     let mut warriors = Vec::with_capacity(body.warrior_ids.len());
     for (seat, id) in body.warrior_ids.iter().enumerate() {
-        let warrior = sqlx::query_as::<_, Warrior>(
-            "SELECT id, user_id, name, source, created_at, updated_at \
-             FROM warriors WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("Warrior {} not found", seat + 1)))?;
+        let warrior = Warrior::find(&state.db, *id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("Warrior {} not found", seat + 1)))?;
         warriors.push(warrior);
     }
 
@@ -171,14 +158,10 @@ pub async fn get(
 pub async fn list(
     State(state): State<AppState>,
     user: AuthUser,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<PageQuery>,
 ) -> Result<Json<MatchListResponse>, AppError> {
-    let page = query.page.unwrap_or(1).max(1);
-    let per_page = query
-        .per_page
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let offset = (page - 1) * per_page;
+    let p = query.resolve();
+    let (page, per_page, offset) = (p.page, p.per_page, p.offset());
 
     let (matches, total) =
         store::list_for_participant(&state.db, user.user_id, per_page, offset).await?;

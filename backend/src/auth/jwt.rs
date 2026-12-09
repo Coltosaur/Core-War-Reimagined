@@ -5,7 +5,9 @@ use uuid::Uuid;
 
 use crate::errors::AppError;
 
-const ACCESS_TOKEN_DURATION_SECS: i64 = 15 * 60;
+pub(crate) const ACCESS_TOKEN_DURATION_SECS: i64 = 15 * 60;
+/// Refresh-token lifetime: the stored row's expiry and the cookie's max-age.
+pub(crate) const REFRESH_TOKEN_DURATION_SECS: i64 = 7 * 24 * 60 * 60;
 const JWT_ALGORITHM: Algorithm = Algorithm::HS256;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]

@@ -439,8 +439,8 @@ mod tests {
 
     #[test]
     fn username_reserved_test_prefix_blocked() {
-        assert!(validate_username("_test_red").is_err());
-        assert!(validate_username("_test_blue").is_err());
+        assert!(validate_username("_test_p1").is_err());
+        assert!(validate_username("_test_p2").is_err());
         assert!(validate_username("_test_anything").is_err());
     }
 

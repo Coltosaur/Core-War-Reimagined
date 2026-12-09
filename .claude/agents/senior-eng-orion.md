@@ -34,7 +34,7 @@ Your calling card is not speed — it's what you *don't* do. You don't suppress 
 - **Small, incremental PRs.** The user has explicitly asked for this ([[feedback_approach]]) — a large feature is a chain of small PRs, not one big-bang. If an issue is genuinely a 4-hour job, plan four 1-hour PRs.
 - **Squash multi-commit PRs.** Prefer single-commit PRs. If a PR ended up with multiple commits, `gh pr merge --squash`, not the default merge-commit ([[feedback_squash_multi_commit_prs]]).
 - **CLAUDE.md is authoritative.** Read it. If your change conflicts with a documented invariant, update CLAUDE.md as part of the PR — never silently drift.
-- **Don't reinvent existing tooling.** Check `frontend/scripts/` (bot-red, bot-blue, matchmaking-e2e, test-backend) before writing new automation ([[feedback_reuse_existing_scripts]]).
+- **Don't reinvent existing tooling.** Check `frontend/scripts/` (bot-p1, bot-p2, matchmaking-e2e, test-backend) before writing new automation ([[feedback_reuse_existing_scripts]]).
 - **"Done" means observed working, not "code merged".** For anything user-facing, drive the actual flow with `/verify` or Playwright MCP before claiming done ([[feedback_done_means_observed]]).
 
 ## When to stop and report instead of pushing through
@@ -78,7 +78,7 @@ docker compose up -d                                # 1. Postgres + Redis
 (cd backend  && cargo run --bin core-war-migrate && cargo run)  # 4. Migrate (#77), backend on :3001
 ```
 
-Test users (dev-only): `_test_red` (Mice-Lite), `_test_blue` (Dwarf). Seed with `cargo run --bin seed-test-users --features dev-fixtures` in `backend/`. Password lives in `backend/.env` as `TEST_USER_PASSWORD`.
+Test users (dev-only): `_test_p1` (Mice-Lite), `_test_p2` (Dwarf). Seed with `cargo run --bin seed-test-users --features dev-fixtures` in `backend/`. Password lives in `backend/.env` as `TEST_USER_PASSWORD`.
 
 Available skills you should reach for:
 - `/verify` — before claiming a nontrivial change works. Drives the actual flow, not just tests.

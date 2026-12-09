@@ -1,4 +1,4 @@
-// Shared helpers for the matchmaking bot scripts (bot-red.mjs, bot-blue.mjs).
+// Shared helpers for the matchmaking bot scripts (bot-p1.mjs, bot-p2.mjs).
 //
 // Each bot logs in as a seeded test user (see backend `seed-test-users` binary),
 // fetches its seeded warrior, joins the matchmaking queue over Socket.IO, and

@@ -1,4 +1,4 @@
-// Matchmaking bot — plays as the seeded `_test_blue` user with the Dwarf warrior.
+// Matchmaking bot — plays as the seeded `_test_p1` user with the Mice-Lite warrior.
 // Run as a separate Node process. See bot-common.mjs for the shared flow.
 
 import { runBot } from './bot-common.mjs';
@@ -15,8 +15,8 @@ if (!password) {
 }
 
 await runBot({
-  role: 'blue',
-  username: '_test_blue',
+  role: 'p1',
+  username: '_test_p1',
   password,
-  expectedWarriorName: 'Dwarf',
+  expectedWarriorName: 'Mice-Lite',
 });

@@ -10,6 +10,7 @@ pub mod matches;
 pub mod matchmaking;
 mod models;
 pub mod net;
+pub mod pagination;
 pub mod profile;
 pub mod warriors;
 

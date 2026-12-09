@@ -156,15 +156,7 @@ pub fn register_events(
                     }
                 };
 
-                let warrior = match sqlx::query_as::<_, Warrior>(
-                    "SELECT id, user_id, name, source, created_at, updated_at \
-                     FROM warriors WHERE id = $1 AND user_id = $2",
-                )
-                .bind(warrior_id)
-                .bind(user.user_id)
-                .fetch_optional(&pool)
-                .await
-                {
+                let warrior = match Warrior::find_owned(&pool, warrior_id, user.user_id).await {
                     Ok(Some(w)) => w,
                     Ok(None) => {
                         let _ = socket.emit(

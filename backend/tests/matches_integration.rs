@@ -6,6 +6,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{middleware, Router};
+use core_war_backend::matchmaking::live::{LiveMatch, LivePlayer};
 use core_war_backend::{auth, matches};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -21,13 +22,17 @@ const DWARF: &str = include_str!("../../engine/tests/warriors/dwarf.red");
 const MICE_LITE: &str = include_str!("../../engine/tests/warriors/mice_lite.red");
 
 fn app(pool: PgPool) -> Router {
-    let state = test_state(pool);
+    app_with(test_state(pool))
+}
+
+fn app_with(state: core_war_backend::AppState) -> Router {
     Router::new()
         .route("/api/auth/register", post(auth::handlers::register))
         .route(
             "/api/matches",
             get(matches::handlers::list).post(matches::handlers::submit),
         )
+        .route("/api/matches/live", get(matches::handlers::live))
         .route("/api/matches/:id", get(matches::handlers::get))
         .route("/api/matches/:id/replay", get(matches::handlers::replay))
         .layer(middleware::from_fn_with_state(
@@ -707,4 +712,128 @@ async fn replay_of_a_pre_snapshot_match_is_not_available(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json["error"], "No replay was recorded for this match");
+}
+
+/// Plays an unrated alice-vs-bob match through the API, then marks it rated
+/// as matchmaking would have (standard, seeded). Returns its id.
+async fn rated_match(
+    router: &Router,
+    pool: &PgPool,
+    alice_cookies: &str,
+    w0: Uuid,
+    w1: Uuid,
+) -> Uuid {
+    let (_, created) = send(
+        router.clone(),
+        post_json_with_cookies(
+            "/api/matches",
+            &json!({"warrior_ids": [w0, w1], "placement": "random"}),
+            alice_cookies,
+        ),
+    )
+    .await;
+    let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE matches SET rated = TRUE WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+#[sqlx::test]
+async fn anyone_logged_in_can_watch_a_rated_match_with_its_live_clock(pool: PgPool) {
+    let state = test_state(pool.clone());
+    let live = state.live.clone();
+    let router = app_with(state);
+    let (alice, alice_cookies) = register(&router, "alice").await;
+    let (bob, _) = register(&router, "bob").await;
+    let (_, carol_cookies) = register(&router, "carol").await;
+    let w0 = insert_warrior(&pool, alice, DWARF).await;
+    let w1 = insert_warrior(&pool, bob, MICE_LITE).await;
+    let id = rated_match(&router, &pool, &alice_cookies, w0, w1).await;
+
+    // Finished: a plain replay, no live clock.
+    let url = format!("/api/matches/{id}/replay");
+    let (status, replay) = send(router.clone(), get_with_cookies(&url, &carol_cookies)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["players"][0]["warrior_source"], DWARF);
+    assert!(replay.get("live_playback_start_time_ms").is_none());
+
+    // Still playing: the replay carries the server's clock.
+    let now = chrono::Utc::now().timestamp_millis();
+    live.insert(
+        LiveMatch {
+            match_id: id,
+            players: vec![],
+            ruleset: "standard".into(),
+            playback_start_time_ms: now - 1_000,
+            ends_at_ms: now + 60_000,
+        },
+        now,
+    );
+    let (_, replay) = send(router.clone(), get_with_cookies(&url, &carol_cookies)).await;
+    assert_eq!(replay["live_playback_start_time_ms"], now - 1_000);
+
+    // Logged out: no.
+    let (status, _) = send(router, Request::get(&url).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn live_list_shows_playing_matches_only(pool: PgPool) {
+    let state = test_state(pool.clone());
+    let live = state.live.clone();
+    let router = app_with(state);
+    let (_, cookies) = register(&router, "carol").await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let mk = |n: u128, start: i64, end: i64| LiveMatch {
+        match_id: Uuid::from_u128(n),
+        players: vec![
+            LivePlayer {
+                seat: 0,
+                username: "a".into(),
+            },
+            LivePlayer {
+                seat: 1,
+                username: "b".into(),
+            },
+        ],
+        ruleset: "standard".into(),
+        playback_start_time_ms: start,
+        ends_at_ms: end,
+    };
+    live.insert(mk(1, now - 5_000, now + 5_000), now);
+    live.insert(mk(2, now - 1_000, now + 9_000), now);
+    live.insert(mk(3, now - 9_000, now - 1), now - 2);
+
+    let (status, json) = send(
+        router.clone(),
+        get_with_cookies("/api/matches/live", &cookies),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let got: Vec<_> = json["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["match_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        got,
+        [
+            Uuid::from_u128(2).to_string(),
+            Uuid::from_u128(1).to_string()
+        ]
+    );
+    assert_eq!(json["matches"][0]["players"][1]["username"], "b");
+
+    let (status, _) = send(
+        router,
+        Request::get("/api/matches/live")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

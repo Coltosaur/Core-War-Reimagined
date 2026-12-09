@@ -58,6 +58,9 @@ export default function MatchViewerPage() {
   }
 
   const matchIdShort = params.matchId?.slice(0, 8) ?? payload?.match_id.slice(0, 8);
+  // Watching someone else's match (#51): no "Play Again".
+  const spectating =
+    payload !== null && !payload.players.some((p) => p.username === user?.username);
   const outcome = payload
     ? matchOutcome(payload.outcome, payload.winner_seat, payload.players, user?.username)
     : null;
@@ -103,13 +106,18 @@ export default function MatchViewerPage() {
               </p>
               <p className={styles.steps}>{totalSteps.toLocaleString()} steps</p>
               <div className={controls.row}>
+                {!spectating && (
+                  <button
+                    className={`${controls.button} ${controls.primary}`}
+                    onClick={() => navigate('/lobby', { state: { autoQueue: true } })}
+                  >
+                    Play Again
+                  </button>
+                )}
                 <button
-                  className={`${controls.button} ${controls.primary}`}
-                  onClick={() => navigate('/lobby', { state: { autoQueue: true } })}
+                  className={`${controls.button} ${spectating ? controls.primary : ''}`}
+                  onClick={() => navigate('/lobby')}
                 >
-                  Play Again
-                </button>
-                <button className={controls.button} onClick={() => navigate('/lobby')}>
                   Back to Lobby
                 </button>
               </div>
@@ -124,6 +132,7 @@ export default function MatchViewerPage() {
         </span>
         {payload && <span>{payload.steps_per_sec.toLocaleString()} steps/sec</span>}
         {source.status === 'ready' && !source.live && <span>replay</span>}
+        {spectating && <span>spectating</span>}
       </div>
 
       <div className={styles.warriors}>

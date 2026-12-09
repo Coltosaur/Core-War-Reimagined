@@ -134,6 +134,32 @@ pub async fn fetch_for_participant(
     }
 }
 
+/// A match the user may watch (#51): one they sat in, or any rated
+/// (matchmaking) match, whose sources both players already saw. Unrated
+/// sandbox matches stay private to their participants. `None` otherwise,
+/// so this isn't an existence oracle for private matches.
+pub async fn fetch_for_viewer(
+    db: &PgPool,
+    match_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<MatchRecord>, sqlx::Error> {
+    let row = sqlx::query_as::<_, MatchRow>(
+        "SELECT m.id, m.core_size, m.max_steps, m.ruleset, m.placement_seed, m.outcome, \
+                m.winner_seat, m.steps_taken, m.rated, m.created_at \
+         FROM matches m \
+         WHERE m.id = $1 AND (m.rated OR EXISTS ( \
+           SELECT 1 FROM match_participants p WHERE p.match_id = m.id AND p.user_id = $2))",
+    )
+    .bind(match_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+    match row {
+        Some(row) => Ok(with_participants(db, vec![row]).await?.pop()),
+        None => Ok(None),
+    }
+}
+
 /// One page of the user's matches, newest first, plus the total count.
 pub async fn list_for_participant(
     db: &PgPool,
@@ -189,12 +215,17 @@ pub struct Replay {
     pub outcome: String,
     pub winner_seat: Option<i16>,
     pub steps_per_sec: u32,
+    /// Set while the match's live playback is still running (#51): the
+    /// server clock to follow, so a spectator sees the same moment the
+    /// players do. Absent for a finished match.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_playback_start_time_ms: Option<i64>,
 }
 
 /// Why a replay can't be served.
 #[derive(Debug)]
 pub enum ReplayError {
-    /// No such match, or the caller didn't play in it.
+    /// No such match, or the caller may not watch it.
     NotFound,
     /// The match predates replay snapshots (#176), so its exact source
     /// was never recorded.
@@ -208,13 +239,13 @@ impl From<sqlx::Error> for ReplayError {
     }
 }
 
-/// The replay of a match the user sat in.
+/// The replay of a match the user may watch (see `fetch_for_viewer`).
 pub async fn fetch_replay(
     db: &PgPool,
     match_id: Uuid,
     user_id: Uuid,
 ) -> Result<Replay, ReplayError> {
-    let record = fetch_for_participant(db, match_id, user_id)
+    let record = fetch_for_viewer(db, match_id, user_id)
         .await?
         .ok_or(ReplayError::NotFound)?;
 
@@ -245,5 +276,6 @@ pub async fn fetch_replay(
         outcome: record.outcome,
         winner_seat: record.winner_seat,
         steps_per_sec: REPLAY_STEPS_PER_SEC,
+        live_playback_start_time_ms: None,
     })
 }

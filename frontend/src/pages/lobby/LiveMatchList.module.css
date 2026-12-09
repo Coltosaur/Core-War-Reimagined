@@ -1,0 +1,44 @@
+.live {
+  width: 100%;
+  max-width: 28rem;
+  margin-top: var(--space-6);
+}
+
+.heading {
+  margin: 0 0 var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-200);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+}
+
+.item + .item {
+  border-top: 1px solid var(--border);
+}
+
+.players {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.watch {
+  flex-shrink: 0;
+  color: var(--violet);
+}

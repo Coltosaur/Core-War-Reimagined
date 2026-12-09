@@ -2,6 +2,7 @@ use crate::auth::middleware::AuthUser;
 use crate::errors::AppError;
 use crate::matches::battle::{new_seed, run_battle, Ruleset};
 use crate::matches::store::{self, NewMatch, NewParticipant, Replay, ReplayError};
+use crate::matchmaking::live::LiveMatch;
 use crate::models::match_record::MatchRecord;
 use crate::models::warrior::Warrior;
 use crate::AppState;
@@ -9,6 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
+use chrono::Utc;
 use core_war_engine::Preset;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -189,9 +191,10 @@ pub async fn list(
     }))
 }
 
-/// The replay of a match the caller played in (#176): the exact sources,
-/// start positions and ruleset, in the `match:start` shape. Participant-only
-/// like `get`; matches from before replay snapshots existed answer 404 with
+/// The replay of a match (#176): the exact sources, start positions and
+/// ruleset, in the `match:start` shape. Participants can always watch;
+/// anyone logged in can watch a rated match (#51), and while it is still
+/// playing the response carries the live clock. Matches from before replay snapshots existed answer 404 with
 /// a distinct message, since their exact source was never recorded.
 pub async fn replay(
     State(state): State<AppState>,
@@ -199,11 +202,27 @@ pub async fn replay(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Replay>, AppError> {
     match store::fetch_replay(&state.db, id, user.user_id).await {
-        Ok(replay) => Ok(Json(replay)),
+        Ok(mut replay) => {
+            replay.live_playback_start_time_ms =
+                state.live.clock(id, Utc::now().timestamp_millis());
+            Ok(Json(replay))
+        }
         Err(ReplayError::NotFound) => Err(AppError::NotFound("Match not found".into())),
         Err(ReplayError::NotRecorded) => Err(AppError::NotFound(
             "No replay was recorded for this match".into(),
         )),
         Err(ReplayError::Db(e)) => Err(e.into()),
     }
+}
+
+#[derive(Serialize)]
+pub struct LiveList {
+    matches: Vec<LiveMatch>,
+}
+
+/// Rated matches whose playback is running now, newest first (#51).
+pub async fn live(State(state): State<AppState>, _user: AuthUser) -> Json<LiveList> {
+    Json(LiveList {
+        matches: state.live.list(Utc::now().timestamp_millis()),
+    })
 }

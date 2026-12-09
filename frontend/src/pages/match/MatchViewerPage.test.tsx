@@ -128,6 +128,27 @@ describe('MatchViewerPage', () => {
       expect(passed?.steps_per_sec).toBe(2000);
     });
 
+    it('follows the server clock when joining a match that is still playing (#51)', async () => {
+      const clock = Date.now() - 2_000;
+      mockGetMatchReplay.mockResolvedValue({ ...replay, live_playback_start_time_ms: clock });
+      mockUseAuth.mockReturnValue(authState({ user: { user_id: 'u9', username: 'carol' } }));
+      renderViewer(null);
+      expect(await screen.findByText('spectating')).toBeInTheDocument();
+      expect(screen.queryByText('replay')).not.toBeInTheDocument();
+      const calls = mockUseMatchReplay.mock.calls;
+      expect(calls[calls.length - 1]?.[0]?.playback_start_time_ms).toBe(clock);
+    });
+
+    it('offers a spectator no Play Again', async () => {
+      mockGetMatchReplay.mockResolvedValue(replay);
+      mockUseAuth.mockReturnValue(authState({ user: { user_id: 'u9', username: 'carol' } }));
+      mockUseMatchReplay.mockReturnValue(replayState({ finished: true }));
+      renderViewer(null);
+      expect(await screen.findByText('vale wins')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Play Again' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Back to Lobby' })).toBeInTheDocument();
+    });
+
     it('shows the loading overlay while the replay is fetched', () => {
       mockGetMatchReplay.mockReturnValue(new Promise(() => {}));
       mockUseMatchReplay.mockReturnValue(replayState({ ready: false }));
@@ -181,6 +202,7 @@ describe('MatchViewerPage', () => {
     renderViewer({ matchStart: payload });
     expect(mockGetMatchReplay).not.toHaveBeenCalled();
     expect(screen.queryByText('replay')).not.toBeInTheDocument();
+    expect(screen.queryByText('spectating')).not.toBeInTheDocument();
   });
 
   it('shows the match header, step counter and warrior status', () => {

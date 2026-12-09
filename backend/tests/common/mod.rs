@@ -14,6 +14,7 @@ pub const JWT_SECRET: &[u8] = b"integration-test-secret-that-is-at-least-32-byte
 
 pub fn test_state(pool: PgPool) -> AppState {
     AppState {
+        live: Default::default(),
         db: pool,
         config: AppConfig {
             frontend_url: FRONTEND_URL.into(),

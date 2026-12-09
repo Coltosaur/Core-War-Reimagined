@@ -1,5 +1,6 @@
 use crate::auth::socket::{get_auth, require_auth};
 use crate::matches::battle::{Ruleset, RATED_PRESET, REPLAY_STEPS_PER_SEC};
+use crate::matchmaking::live::{playback_end_ms, LiveMatch, LiveMatches, LivePlayer};
 use crate::matchmaking::queue::{JoinOutcome, QueueEntry, RedisQueue};
 use crate::matchmaking::runner::{execute_and_persist_match, Seat};
 use crate::models::warrior::Warrior;
@@ -121,7 +122,13 @@ fn match_room(match_id: &str) -> String {
     format!("match:{match_id}")
 }
 
-pub fn register_events(socket: &SocketRef, io: SocketIo, queue: RedisQueue, db: PgPool) {
+pub fn register_events(
+    socket: &SocketRef,
+    io: SocketIo,
+    queue: RedisQueue,
+    db: PgPool,
+    live: LiveMatches,
+) {
     let q = queue.clone();
     let pool = db.clone();
     let io_for_join = io.clone();
@@ -131,6 +138,7 @@ pub fn register_events(socket: &SocketRef, io: SocketIo, queue: RedisQueue, db: 
             let q = q.clone();
             let pool = pool.clone();
             let io = io_for_join.clone();
+            let live = live.clone();
             async move {
                 let user = match require_auth(&socket) {
                     Some(u) => u,
@@ -228,7 +236,7 @@ pub fn register_events(socket: &SocketRef, io: SocketIo, queue: RedisQueue, db: 
                     }
                     JoinOutcome::Matched(first, second) => {
                         info!("match found: {} vs {}", first.username, second.username);
-                        run_matched_battle(io, pool, q, vec![first, second]).await;
+                        run_matched_battle(io, pool, q, live, vec![first, second]).await;
                     }
                 }
             }
@@ -299,7 +307,13 @@ fn socket_is_live(io: &SocketIo, socket_id: &str) -> bool {
     live_socket(io, socket_id).is_some()
 }
 
-async fn run_matched_battle(io: SocketIo, db: PgPool, queue: RedisQueue, players: Vec<QueueEntry>) {
+async fn run_matched_battle(
+    io: SocketIo,
+    db: PgPool,
+    queue: RedisQueue,
+    live: LiveMatches,
+    players: Vec<QueueEntry>,
+) {
     // Two seats until melee exists; the queue only ever pairs two. Checked
     // before anything joins a room, so a bad pairing leaves no trace.
     let [first, second] = &players[..] else {
@@ -358,6 +372,7 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, queue: RedisQueue, players
                         io.clone(),
                         db.clone(),
                         queue.clone(),
+                        live.clone(),
                         vec![a, b],
                     ))
                     .await;
@@ -495,6 +510,30 @@ async fn run_matched_battle(io: SocketIo, db: PgPool, queue: RedisQueue, players
         blue_start: positions[1],
         result: legacy_result,
     };
+
+    // Spectators (#51) can join until the playback ends.
+    let now = Utc::now().timestamp_millis();
+    live.insert(
+        LiveMatch {
+            match_id: match_uuid,
+            players: start_event
+                .players
+                .iter()
+                .map(|p| LivePlayer {
+                    seat: p.seat,
+                    username: p.username.clone(),
+                })
+                .collect(),
+            ruleset: start_event.ruleset.to_owned(),
+            playback_start_time_ms: start_event.playback_start_time_ms,
+            ends_at_ms: playback_end_ms(
+                start_event.playback_start_time_ms,
+                steps_taken,
+                REPLAY_STEPS_PER_SEC,
+            ),
+        },
+        now,
+    );
 
     let _ = io.to(room.clone()).emit("match:start", &start_event);
 

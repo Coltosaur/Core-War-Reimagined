@@ -21,9 +21,11 @@ export type MatchPayloadState =
  *    match is still playing. That's the live case: playback follows the
  *    server's clock. Router state survives a browser reload, so a reload
  *    mid-match rejoins the live playback.
- * 2. Otherwise (a reload after the match ended, a shared link, a new tab)
- *    the persisted snapshot from `GET /api/matches/:id/replay`, replayed
- *    from step 0 now. Without this, reloading a finished match would jump
+ * 2. Otherwise (a reload after the match ended, a shared link, a new tab,
+ *    a spectator from the lobby's live list) the persisted snapshot from
+ *    `GET /api/matches/:id/replay`. If the match is still playing the
+ *    response carries the server's clock and playback follows it (#51);
+ *    otherwise it replays from step 0 now. Without this, reloading a finished match would jump
  *    straight to its end.
  */
 export function useMatchPayload(
@@ -60,10 +62,18 @@ export function useMatchPayload(
       if (!cancelled) setFetched({ key: requestKey, state });
     };
     getMatchReplay(matchId)
-      .then((replay) => {
-        // A historical replay has no live clock: start it now.
-        const payload = normalizeMatchStart({ ...replay, playback_start_time_ms: Date.now() });
-        settle(payload ? { status: 'ready', payload, live: false } : { status: 'gone' });
+      .then(({ live_playback_start_time_ms: liveClock, ...replay }) => {
+        // Still playing (a spectator joining, #51): follow the server's
+        // clock. Otherwise a historical replay has no clock: start it now.
+        const payload = normalizeMatchStart({
+          ...replay,
+          playback_start_time_ms: liveClock ?? Date.now(),
+        });
+        settle(
+          payload
+            ? { status: 'ready', payload, live: liveClock !== undefined }
+            : { status: 'gone' },
+        );
       })
       .catch((e: unknown) => {
         if (e instanceof SessionExpiredError) {

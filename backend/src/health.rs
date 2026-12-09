@@ -96,6 +96,7 @@ mod tests {
     // They need a real Redis, reached through the outage relay.
     async fn deep_with_redis(redis: ConnectionManager) -> (StatusCode, Value) {
         let state = AppState {
+            live: Default::default(),
             db: PgPool::connect_lazy("postgresql://corewar:bogus@127.0.0.1:1/corewar").unwrap(),
             config: crate::AppConfig {
                 frontend_url: "http://localhost:5173".into(),

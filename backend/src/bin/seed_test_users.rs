@@ -17,14 +17,14 @@ struct SeedUser {
 
 const SEED_USERS: &[SeedUser] = &[
     SeedUser {
-        username: "_test_red",
-        email: "_test_red@local.test",
+        username: "_test_p1",
+        email: "_test_p1@local.test",
         warrior_name: "Mice-Lite",
         warrior_source: MICE_LITE_SOURCE,
     },
     SeedUser {
-        username: "_test_blue",
-        email: "_test_blue@local.test",
+        username: "_test_p2",
+        email: "_test_p2@local.test",
         warrior_name: "Dwarf",
         warrior_source: DWARF_SOURCE,
     },

@@ -31,7 +31,7 @@ Your prime directive: **make sure that class of defect can never ship again.** N
    - **Cross-warrior engine effects** — new opcodes, addressing modes, timing behaviors.
 3. **For each observable effect, find the test that would fire if it stopped happening.** Trace from the test back to production code. The question is not "does a test exist near this file" — the question is "if I `git revert` the production line that produces this effect, does any test go red?" If the answer is no, that is a gap.
 4. **Fill each gap with the test that would have caught the defect.** Pick the highest-value layer:
-   - **End-to-end (Playwright MCP + backend + real Postgres)** — user-facing flows. Drive the actual UI as a real user. Use the seeded `_test_red` / `_test_blue` users (see below).
+   - **End-to-end (Playwright MCP + backend + real Postgres)** — user-facing flows. Drive the actual UI as a real user. Use the seeded `_test_p1` / `_test_p2` users (see below).
    - **Backend integration (`backend/tests/*.rs` with `#[sqlx::test]`)** — anything that crosses HTTP or Socket.IO into the database. Real Postgres, no mocks. Assert against DB state, not just return values.
    - **Engine integration (`engine/tests/canonical_warriors.rs` + `.red` fixtures)** — anything that changes MARS behavior. Load via `parse_warrior`, never via `Instruction` literals.
    - **Frontend integration (Vitest + Testing Library)** — component behavior, hook wiring, effect ordering.
@@ -98,8 +98,8 @@ Existing test infrastructure to build on (do not reinvent):
 - **Engine integration:** `engine/tests/canonical_warriors.rs` — load real `.red` files via `include_str!` + `parse_warrior`. Never construct `Instruction` literals in tests.
 - **Backend matchmaking pipeline:** `backend/src/matchmaking/runner.rs::execute_and_persist_match` is the testable seam. `backend/tests/matchmaking_integration.rs` shows the pattern for exercising it against a real DB.
 - **Backend socket smoke test:** `node frontend/scripts/test-backend.mjs` — hits `/health` + opens Socket.IO.
-- **Matchmaking end-to-end:** `node frontend/scripts/matchmaking-e2e.mjs` — spawns bot-red + bot-blue, drives full pipeline. `TEST_USER_PASSWORD` is in `backend/.env`.
-- **Test users:** `_test_red` (Mice-Lite warrior) and `_test_blue` (Dwarf warrior). Seed with `cargo run --bin seed-test-users --features dev-fixtures` in `backend/` — idempotent, safe to re-run.
+- **Matchmaking end-to-end:** `node frontend/scripts/matchmaking-e2e.mjs` — spawns bot-p1 + bot-p2, drives full pipeline. `TEST_USER_PASSWORD` is in `backend/.env`.
+- **Test users:** `_test_p1` (Mice-Lite warrior) and `_test_p2` (Dwarf warrior). Seed with `cargo run --bin seed-test-users --features dev-fixtures` in `backend/` — idempotent, safe to re-run.
 - **Playwright MCP:** `.mcp.json` — copy from `.mcp.json.example`. Use for anything UI-facing.
 - **Frontend unit + component:** Vitest + Testing Library, `npm test` in `frontend/`.
 

@@ -282,8 +282,13 @@ start   MOV.I  $0, $1
   // saving to the server — same as handleSave — so the battle runs exactly the
   // code the user is looking at. If that save fails, stay here with the edits
   // intact rather than silently battling the old version.
-  const handleTestInBattle = async () => {
-    if (!selected || saving) return;
+  /**
+   * Saves unsaved edits the way the destination page will need them (a
+   * dirty preset becomes a new user warrior), then returns the id to open,
+   * or null if saving failed.
+   */
+  const saveForElsewhere = async (): Promise<string | null> => {
+    if (!selected || saving) return null;
     let targetId = selected.id;
     if (dirty) {
       if (selected.isPreset) {
@@ -294,15 +299,31 @@ start   MOV.I  $0, $1
           await updateServerWarrior(selected.id, { label: orUntitled(label), source });
           setDirty(false);
         });
-        if (!saved) return;
+        if (!saved) return null;
       } else {
         updateUserWarrior(selected.id, { label: orUntitled(label), source });
       }
     }
+    return targetId;
+  };
+
+  const handleTestInBattle = async () => {
+    const targetId = await saveForElsewhere();
+    if (targetId === null) return;
     const opponent =
       presets.find((w) => w.id !== targetId) ?? library.find((w) => w.id !== targetId);
     const opponentId = opponent?.id ?? targetId;
     navigate(`/battle?red=${encodeURIComponent(targetId)}&green=${encodeURIComponent(opponentId)}`);
+  };
+
+  const handleBenchmark = async () => {
+    const targetId = await saveForElsewhere();
+    if (targetId !== null) navigate(`/benchmark?warrior=${encodeURIComponent(targetId)}`);
+  };
+
+  const handleEvolve = async () => {
+    const targetId = await saveForElsewhere();
+    if (targetId !== null) navigate(`/evolve?from=${encodeURIComponent(targetId)}`);
   };
 
   const handleLabelChange = (value: string) => {
@@ -337,6 +358,8 @@ start   MOV.I  $0, $1
     handleNew,
     handleImport,
     handleTestInBattle,
+    handleBenchmark,
+    handleEvolve,
     handleLabelChange,
     handleSourceChange,
   };

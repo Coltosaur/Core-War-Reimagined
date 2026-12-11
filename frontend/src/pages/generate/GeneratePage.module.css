@@ -1,0 +1,104 @@
+/* AI generator (#201): request, transcript of Claude's messages and tests, best warrior. */
+.page {
+  max-width: 50rem;
+  margin-inline: auto;
+  padding: var(--space-6) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.title {
+  margin: 0;
+  color: var(--blood-light);
+  font-size: var(--fs-600);
+  letter-spacing: 0.08em;
+}
+
+.hint {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.error {
+  margin: 0;
+  color: var(--blood-light);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--fs-100);
+}
+
+.request {
+  width: 100%;
+  resize: vertical;
+  font-size: var(--fs-300);
+}
+
+.transcript {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.say {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--violet);
+}
+
+.test summary {
+  cursor: pointer;
+}
+
+.test details[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.source {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3);
+  overflow-x: auto;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-100);
+}
+
+.table {
+  border-collapse: collapse;
+  font-size: var(--fs-100);
+}
+
+.table th,
+.table td {
+  padding: var(--space-1) var(--space-3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th[scope='row'],
+.table thead th:first-child {
+  text-align: left;
+}
+
+.best {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.best h2 {
+  margin: 0;
+  font-size: var(--fs-400);
+}

@@ -8,6 +8,7 @@ import profileStyles from './Profile.module.css';
 import styles from './AccountSettings.module.css';
 import { PASSWORD_MIN_LEN, passwordMeetsRules } from '../../auth/passwordRules';
 import PasswordChecklist from '../../auth/PasswordChecklist';
+import AiSettings from '../../ai/AiSettings';
 
 /**
  * Own-profile-only account settings panel. Renders email, change-password
@@ -23,6 +24,7 @@ export default function AccountSettings() {
   // single `null` (as before) meant "Not set" flashed during load.
   const [email, setEmail] = useState<string | null | undefined>(undefined);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [aiEnabled, setAiEnabled] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -33,7 +35,9 @@ export default function AccountSettings() {
     let cancelled = false;
     getAccount()
       .then((a) => {
-        if (!cancelled) setEmail(a.email);
+        if (cancelled) return;
+        setEmail(a.email);
+        setAiEnabled(a.ai_enabled === true);
       })
       .catch((e) => {
         if (!cancelled) setLoadError(e instanceof Error ? e.message : 'Failed to load account');
@@ -154,6 +158,13 @@ export default function AccountSettings() {
           {submitting ? '...' : 'Change password'}
         </button>
       </form>
+
+      {aiEnabled && (
+        <>
+          <h2 className={profileStyles.sectionHeader}>AI</h2>
+          <AiSettings />
+        </>
+      )}
 
       <h2 className={profileStyles.sectionHeader}>Session</h2>
       <button

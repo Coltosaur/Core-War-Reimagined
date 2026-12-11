@@ -1,4 +1,7 @@
-use crate::auth::jwt::{encode_access_token, generate_refresh_token, hash_refresh_token};
+use crate::auth::jwt::{
+    encode_access_token, generate_refresh_token, hash_refresh_token, ACCESS_TOKEN_DURATION_SECS,
+    REFRESH_TOKEN_DURATION_SECS,
+};
 use crate::auth::middleware::AuthUser;
 use crate::auth::password::{
     hash_password_gated, verify_password_against_dummy_gated, verify_password_gated,
@@ -94,44 +97,81 @@ fn validate_password(password: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn build_access_cookie(token: String) -> Cookie<'static> {
-    Cookie::build(("access_token", token))
+/// Every auth cookie: HttpOnly, Secure, SameSite=Strict.
+fn session_cookie(
+    name: &'static str,
+    value: String,
+    path: &'static str,
+    max_age: time::Duration,
+) -> Cookie<'static> {
+    Cookie::build((name, value))
         .http_only(true)
         .secure(true)
         .same_site(SameSite::Strict)
-        .path("/")
-        .max_age(time::Duration::seconds(900))
+        .path(path)
+        .max_age(max_age)
         .build()
+}
+
+const ACCESS_COOKIE: &str = "access_token";
+const REFRESH_COOKIE: &str = "refresh_token";
+/// The refresh cookie is only ever sent to the refresh endpoint.
+const REFRESH_COOKIE_PATH: &str = "/api/auth/refresh";
+
+fn build_access_cookie(token: String) -> Cookie<'static> {
+    session_cookie(
+        ACCESS_COOKIE,
+        token,
+        "/",
+        time::Duration::seconds(ACCESS_TOKEN_DURATION_SECS),
+    )
 }
 
 fn build_refresh_cookie(token: String) -> Cookie<'static> {
-    Cookie::build(("refresh_token", token))
-        .http_only(true)
-        .secure(true)
-        .same_site(SameSite::Strict)
-        .path("/api/auth/refresh")
-        .max_age(time::Duration::seconds(604800))
-        .build()
+    session_cookie(
+        REFRESH_COOKIE,
+        token,
+        REFRESH_COOKIE_PATH,
+        time::Duration::seconds(REFRESH_TOKEN_DURATION_SECS),
+    )
 }
 
 fn clear_access_cookie() -> Cookie<'static> {
-    Cookie::build(("access_token", ""))
-        .http_only(true)
-        .secure(true)
-        .same_site(SameSite::Strict)
-        .path("/")
-        .max_age(time::Duration::ZERO)
-        .build()
+    session_cookie(ACCESS_COOKIE, String::new(), "/", time::Duration::ZERO)
 }
 
 fn clear_refresh_cookie() -> Cookie<'static> {
-    Cookie::build(("refresh_token", ""))
-        .http_only(true)
-        .secure(true)
-        .same_site(SameSite::Strict)
-        .path("/api/auth/refresh")
-        .max_age(time::Duration::ZERO)
-        .build()
+    session_cookie(
+        REFRESH_COOKIE,
+        String::new(),
+        REFRESH_COOKIE_PATH,
+        time::Duration::ZERO,
+    )
+}
+
+/// Starts a session for the user: a signed access token and a new refresh
+/// token (stored hashed), both set as cookies on `jar` (#101 B2).
+async fn issue_session(
+    state: &AppState,
+    jar: CookieJar,
+    user_id: uuid::Uuid,
+    username: &str,
+) -> Result<CookieJar, AppError> {
+    let access_token = encode_access_token(user_id, username, &state.config.jwt_secret)?;
+    let refresh_token = generate_refresh_token();
+    let token_hash = hash_refresh_token(&refresh_token);
+    let expires_at = Utc::now() + Duration::seconds(REFRESH_TOKEN_DURATION_SECS);
+
+    sqlx::query("INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)")
+        .bind(user_id)
+        .bind(&token_hash)
+        .bind(expires_at)
+        .execute(&state.db)
+        .await?;
+
+    Ok(jar
+        .add(build_access_cookie(access_token))
+        .add(build_refresh_cookie(refresh_token)))
 }
 
 pub async fn register(
@@ -178,21 +218,7 @@ pub async fn register(
 
     let (user_id, username) = row;
 
-    let access_token = encode_access_token(user_id, &username, &state.config.jwt_secret)?;
-    let refresh_token = generate_refresh_token();
-    let token_hash = hash_refresh_token(&refresh_token);
-    let expires_at = Utc::now() + Duration::days(7);
-
-    sqlx::query("INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)")
-        .bind(user_id)
-        .bind(&token_hash)
-        .bind(expires_at)
-        .execute(&state.db)
-        .await?;
-
-    let jar = jar
-        .add(build_access_cookie(access_token))
-        .add(build_refresh_cookie(refresh_token));
+    let jar = issue_session(&state, jar, user_id, &username).await?;
 
     Ok((
         jar,
@@ -234,21 +260,7 @@ pub async fn login(
         return Err(AppError::Unauthorized("Invalid credentials".into()));
     }
 
-    let access_token = encode_access_token(user_id, &username, &state.config.jwt_secret)?;
-    let refresh_token = generate_refresh_token();
-    let token_hash = hash_refresh_token(&refresh_token);
-    let expires_at = Utc::now() + Duration::days(7);
-
-    sqlx::query("INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)")
-        .bind(user_id)
-        .bind(&token_hash)
-        .bind(expires_at)
-        .execute(&state.db)
-        .await?;
-
-    let jar = jar
-        .add(build_access_cookie(access_token))
-        .add(build_refresh_cookie(refresh_token));
+    let jar = issue_session(&state, jar, user_id, &username).await?;
 
     Ok((
         jar,
@@ -288,21 +300,7 @@ pub async fn refresh(
 
     let username = user.0;
 
-    let new_access_token = encode_access_token(user_id, &username, &state.config.jwt_secret)?;
-    let new_refresh_token = generate_refresh_token();
-    let new_token_hash = hash_refresh_token(&new_refresh_token);
-    let expires_at = Utc::now() + Duration::days(7);
-
-    sqlx::query("INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)")
-        .bind(user_id)
-        .bind(&new_token_hash)
-        .bind(expires_at)
-        .execute(&state.db)
-        .await?;
-
-    let jar = jar
-        .add(build_access_cookie(new_access_token))
-        .add(build_refresh_cookie(new_refresh_token));
+    let jar = issue_session(&state, jar, user_id, &username).await?;
 
     Ok((
         jar,
@@ -389,21 +387,7 @@ pub async fn change_password(
     // Issue a fresh access + refresh pair so the *current* session stays
     // logged in — otherwise the user would have to log back in on the device
     // that just changed the password, which is jarring UX.
-    let access_token = encode_access_token(user.user_id, &user.username, &state.config.jwt_secret)?;
-    let refresh_token = generate_refresh_token();
-    let token_hash = hash_refresh_token(&refresh_token);
-    let expires_at = Utc::now() + Duration::days(7);
-
-    sqlx::query("INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)")
-        .bind(user.user_id)
-        .bind(&token_hash)
-        .bind(expires_at)
-        .execute(&state.db)
-        .await?;
-
-    let jar = jar
-        .add(build_access_cookie(access_token))
-        .add(build_refresh_cookie(refresh_token));
+    let jar = issue_session(&state, jar, user.user_id, &user.username).await?;
 
     Ok((jar, StatusCode::NO_CONTENT))
 }
@@ -439,8 +423,8 @@ mod tests {
 
     #[test]
     fn username_reserved_test_prefix_blocked() {
-        assert!(validate_username("_test_red").is_err());
-        assert!(validate_username("_test_blue").is_err());
+        assert!(validate_username("_test_p1").is_err());
+        assert!(validate_username("_test_p2").is_err());
         assert!(validate_username("_test_anything").is_err());
     }
 
@@ -548,5 +532,22 @@ mod tests {
         let rc = clear_refresh_cookie();
         assert_eq!(ac.max_age().unwrap(), time::Duration::ZERO);
         assert_eq!(rc.max_age().unwrap(), time::Duration::ZERO);
+    }
+
+    /// A browser only drops a cookie when the clearing one has the same
+    /// name and path, so logout depends on these matching.
+    #[test]
+    fn clear_cookies_match_the_cookies_they_clear() {
+        for (set, clear) in [
+            (build_access_cookie("a".into()), clear_access_cookie()),
+            (build_refresh_cookie("r".into()), clear_refresh_cookie()),
+        ] {
+            assert_eq!(clear.name(), set.name());
+            assert_eq!(clear.path(), set.path());
+            assert_eq!(clear.value(), "");
+            assert_eq!(clear.http_only(), Some(true));
+            assert_eq!(clear.secure(), Some(true));
+            assert_eq!(clear.same_site(), Some(SameSite::Strict));
+        }
     }
 }

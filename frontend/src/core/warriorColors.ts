@@ -32,3 +32,22 @@ export const NEUTRAL_TEXT = 'var(--text-muted)';
 export function warriorText(id: number): string {
   return WARRIOR_TEXT[id] ?? NEUTRAL_TEXT;
 }
+
+/** The colour name shown next to each seat ("Red vs Green"). */
+export const WARRIOR_LABEL: readonly string[] = ['Red', 'Green', 'Violet'];
+
+export function warriorLabel(seat: number): string {
+  return WARRIOR_LABEL[seat] ?? `Warrior ${seat + 1}`;
+}
+
+/**
+ * The Battle page's URL param for each seat, named after its colour so a
+ * shared link reads like the page (`?red=…&green=…`). Presentation only:
+ * internally the page keys warriors by seat.
+ */
+export const SEAT_URL_PARAM: readonly string[] = ['red', 'green', 'violet'];
+
+/** Older names a seat's URL param used to have, still read so old links work. */
+export const LEGACY_SEAT_URL_PARAMS: Readonly<Record<number, readonly string[]>> = {
+  1: ['blue'],
+};

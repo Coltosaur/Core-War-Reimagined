@@ -1,24 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import init, { parseWarrior, MatchState } from 'core-war-engine';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import init, { parseWarrior, type MatchState } from 'core-war-engine';
 import { createCoreRenderer, type CoreRenderer } from '../../core/coreRenderer';
+import type { MatchStartPayload } from './matchPayloads';
+import { replayMatchState } from './replayMatchState';
+import { gridGeometry, STANDARD_CORE_SIZE } from '../../core/gridGeometry';
 
-export type MatchStartPayload = {
-  match_id: string;
-  red_username: string;
-  blue_username: string;
-  red_warrior_source: string;
-  blue_warrior_source: string;
-  core_size: number;
-  max_steps: number;
-  red_start: number;
-  blue_start: number;
-  steps_taken: number;
-  result: string;
-  playback_start_time_ms: number;
-  steps_per_sec: number;
-};
+export type { MatchStartPayload } from './matchPayloads';
 
 export type WarriorState = {
+  /** The warrior's seat (colour is derived from it). */
+  seat: number;
   name: string;
   alive: boolean;
   procs: number;
@@ -49,23 +40,47 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
   const [finished, setFinished] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
-  const gridRef = useRef<HTMLDivElement>(null);
+  // A new payload (the viewer logged in again, or a live match handed over
+  // to its stored replay) starts from scratch: reset during render, the
+  // React-recommended way to derive state from a changed prop.
+  const [prevPayload, setPrevPayload] = useState(payload);
+  if (payload !== prevPayload) {
+    setPrevPayload(payload);
+    setReady(false);
+    setFinished(false);
+    setCurrentStep(0);
+    setWarriors([]);
+    setParseError(null);
+  }
+
+  // A callback ref (state, not a ref object): the grid element can appear
+  // after the first render (e.g. a replay that loads once the viewer logs
+  // in), and the renderer must mount whenever it does.
+  const [gridEl, setGridEl] = useState<HTMLDivElement | null>(null);
   const rendererRef = useRef<CoreRenderer | null>(null);
   const matchRef = useRef<MatchState | null>(null);
   const warriorNamesRef = useRef<string[]>([]);
+  const warriorSeatsRef = useRef<number[]>([]);
   const rafRef = useRef(0);
   const frameCountRef = useRef(0);
 
-  // Mount the PixiJS grid renderer once.
+  // Mount the PixiJS grid renderer on whichever grid element is current.
+  // The grid's layout follows the match's core size (standard until a
+  // payload says otherwise).
+  const coreSize = payload?.core_size ?? STANDARD_CORE_SIZE;
+  const geometry = useMemo(() => gridGeometry(coreSize), [coreSize]);
+
   useEffect(() => {
-    if (!gridRef.current) return;
-    const renderer = createCoreRenderer(gridRef.current);
+    if (!gridEl) return;
+    const renderer = createCoreRenderer(gridEl, geometry);
     rendererRef.current = renderer;
+    // The match may have loaded before the grid existed.
+    if (matchRef.current) renderer.update(matchRef.current.coreOwnership());
     return () => {
       renderer.destroy();
       rendererRef.current = null;
     };
-  }, []);
+  }, [gridEl, geometry]);
 
   const syncWarriors = useCallback(() => {
     const m = matchRef.current;
@@ -74,6 +89,7 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
     const next: WarriorState[] = [];
     for (let i = 0; i < m.warriorCount(); i++) {
       next.push({
+        seat: warriorSeatsRef.current[i] ?? i,
         name: names[i] ?? `Warrior ${i}`,
         alive: m.warriorIsAlive(i),
         procs: m.warriorProcessCount(i),
@@ -90,16 +106,17 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
     init().then(() => {
       if (cancelled) return;
       try {
-        const w1 = parseWarrior(payload.red_warrior_source);
-        const w2 = parseWarrior(payload.blue_warrior_source);
-        const match = new MatchState(payload.core_size, payload.max_steps);
-        match.loadWarrior(0, w1, payload.red_start);
-        match.loadWarrior(1, w2, payload.blue_start);
+        const match = replayMatchState(payload);
+        const names: string[] = [];
+        // Engine id = seat, so the engine's winner id is the winning seat.
+        for (const player of payload.players) {
+          const warrior = parseWarrior(player.warrior_source);
+          match.loadWarrior(player.seat, warrior, player.start);
+          names.push(warrior.name() ?? player.username);
+        }
         matchRef.current = match;
-        warriorNamesRef.current = [
-          w1.name() ?? payload.red_username,
-          w2.name() ?? payload.blue_username,
-        ];
+        warriorNamesRef.current = names;
+        warriorSeatsRef.current = payload.players.map((p) => p.seat);
         if (rendererRef.current) {
           rendererRef.current.update(match.coreOwnership());
         }
@@ -113,12 +130,15 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
 
     return () => {
       cancelled = true;
+      // The match belongs to this payload: free its wasm memory with it.
+      matchRef.current?.free();
+      matchRef.current = null;
     };
   }, [payload, syncWarriors]);
 
   // Drive the paced replay loop.
   useEffect(() => {
-    if (!ready || !payload) return;
+    if (!ready || !payload || !gridEl) return;
 
     function tick() {
       const m = matchRef.current;
@@ -161,7 +181,7 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
     return () => {
       cancelAnimationFrame(rafRef.current);
     };
-  }, [ready, payload, syncWarriors]);
+  }, [ready, payload, gridEl, syncWarriors]);
 
   return {
     ready,
@@ -170,6 +190,7 @@ export function useMatchReplay(payload: MatchStartPayload | null) {
     warriors,
     finished,
     parseError,
-    gridRef,
+    gridRef: setGridEl,
+    geometry,
   };
 }

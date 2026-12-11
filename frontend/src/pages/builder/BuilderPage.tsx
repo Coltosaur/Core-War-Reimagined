@@ -5,10 +5,12 @@ import WarriorListPanel from './WarriorListPanel';
 import EditorToolbar from './EditorToolbar';
 import EditorStatus from './EditorStatus';
 import { useBuilder } from './useBuilder';
+import { useAiEnabled } from '../../ai/useAiEnabled';
 import { fontMono } from '../../styles/tokens';
 import styles from './BuilderPage.module.css';
 
 export default function BuilderPage() {
+  const aiEnabled = useAiEnabled();
   const {
     selectedId,
     selected,
@@ -30,6 +32,8 @@ export default function BuilderPage() {
     handleNew,
     handleImport,
     handleTestInBattle,
+    handleBenchmark,
+    handleEvolve,
     handleLabelChange,
     handleSourceChange,
   } = useBuilder();
@@ -55,6 +59,9 @@ export default function BuilderPage() {
           onDuplicate={handleDuplicate}
           onDelete={handleDelete}
           onTestInBattle={handleTestInBattle}
+          onBenchmark={handleBenchmark}
+          onEvolve={handleEvolve}
+          aiEnabled={aiEnabled === true}
           onImport={handleImport}
         />
 

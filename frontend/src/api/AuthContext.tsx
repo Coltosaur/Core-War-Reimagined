@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import * as authApi from './auth';
 import { AuthContext } from './authContextValue';
 import { registerSessionHandlers } from './session';
+import { forgetApiKey } from '../ai/settings';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<authApi.AuthUser | null>(null);
@@ -15,7 +16,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // recreated after every remount instead of pinning a stale one.
   useEffect(() => {
     return registerSessionHandlers({
-      onForceLogout: () => setUser(null),
+      onForceLogout: () => {
+        // The player's Anthropic key (#201) never outlives their session.
+        forgetApiKey();
+        setUser(null);
+      },
     });
   }, []);
 
@@ -39,6 +44,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await authApi.logout();
+    forgetApiKey();
     setUser(null);
   }, []);
 

@@ -1,5 +1,8 @@
 {
   "mcpServers": {
+    "core-war": {
+      "command": "mcp/target/release/core-war-mcp"
+    },
     "playwright": {
       "command": "npx",
       "args": [

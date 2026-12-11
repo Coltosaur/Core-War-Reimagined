@@ -10,6 +10,7 @@ pub mod matches;
 pub mod matchmaking;
 mod models;
 pub mod net;
+pub mod pagination;
 pub mod profile;
 pub mod warriors;
 
@@ -20,6 +21,8 @@ use sqlx::PgPool;
 pub struct AppState {
     pub db: PgPool,
     pub config: AppConfig,
+    /// Matches whose playback is running, for spectators (#51).
+    pub live: matchmaking::live::LiveMatches,
 }
 
 #[derive(Clone)]

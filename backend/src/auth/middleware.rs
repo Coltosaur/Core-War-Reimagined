@@ -130,6 +130,7 @@ mod tests {
     fn test_state() -> AppState {
         let pool = PgPool::connect_lazy("postgresql://localhost/fake").unwrap();
         AppState {
+            live: Default::default(),
             db: pool,
             config: crate::AppConfig {
                 frontend_url: "http://localhost:5173".into(),

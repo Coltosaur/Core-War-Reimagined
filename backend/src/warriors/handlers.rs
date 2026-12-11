@@ -1,6 +1,7 @@
 use crate::auth::middleware::AuthUser;
 use crate::errors::AppError;
-use crate::models::warrior::Warrior;
+use crate::models::warrior::{warrior_columns, Warrior};
+use crate::pagination::PageQuery;
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -11,9 +12,6 @@ use uuid::Uuid;
 
 const MAX_NAME_LEN: usize = 64;
 const MAX_SOURCE_LEN: usize = 64_000;
-const MAX_PAGE_SIZE: i64 = 100;
-const DEFAULT_PAGE_SIZE: i64 = 50;
-
 #[derive(Deserialize)]
 pub struct CreateWarriorRequest {
     pub name: String,
@@ -24,12 +22,6 @@ pub struct CreateWarriorRequest {
 pub struct UpdateWarriorRequest {
     pub name: Option<String>,
     pub source: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct ListQuery {
-    pub page: Option<i64>,
-    pub per_page: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -78,10 +70,10 @@ pub async fn create(
     validate_name(&name)?;
     validate_source(&source)?;
 
-    let warrior = sqlx::query_as::<_, Warrior>(
-        "INSERT INTO warriors (user_id, name, source) VALUES ($1, $2, $3) \
-         RETURNING id, user_id, name, source, created_at, updated_at",
-    )
+    let warrior = sqlx::query_as::<_, Warrior>(concat!(
+        "INSERT INTO warriors (user_id, name, source) VALUES ($1, $2, $3) RETURNING ",
+        warrior_columns!()
+    ))
     .bind(user.user_id)
     .bind(&name)
     .bind(&source)
@@ -96,15 +88,9 @@ pub async fn get(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Warrior>, AppError> {
-    let warrior = sqlx::query_as::<_, Warrior>(
-        "SELECT id, user_id, name, source, created_at, updated_at \
-         FROM warriors WHERE id = $1 AND user_id = $2",
-    )
-    .bind(id)
-    .bind(user.user_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Warrior not found".into()))?;
+    let warrior = Warrior::find_owned(&state.db, id, user.user_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Warrior not found".into()))?;
 
     Ok(Json(warrior))
 }
@@ -112,26 +98,23 @@ pub async fn get(
 pub async fn list(
     State(state): State<AppState>,
     user: AuthUser,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<PageQuery>,
 ) -> Result<Json<WarriorListResponse>, AppError> {
-    let page = query.page.unwrap_or(1).max(1);
-    let per_page = query
-        .per_page
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let offset = (page - 1) * per_page;
+    let p = query.resolve();
+    let (page, per_page, offset) = (p.page, p.per_page, p.offset());
 
     let total = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM warriors WHERE user_id = $1")
         .bind(user.user_id)
         .fetch_one(&state.db)
         .await?;
 
-    let warriors = sqlx::query_as::<_, Warrior>(
-        "SELECT id, user_id, name, source, created_at, updated_at \
-         FROM warriors WHERE user_id = $1 \
+    let warriors = sqlx::query_as::<_, Warrior>(concat!(
+        "SELECT ",
+        warrior_columns!(),
+        " FROM warriors WHERE user_id = $1 \
          ORDER BY updated_at DESC \
-         LIMIT $2 OFFSET $3",
-    )
+         LIMIT $2 OFFSET $3"
+    ))
     .bind(user.user_id)
     .bind(per_page)
     .bind(offset)
@@ -152,15 +135,9 @@ pub async fn update(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateWarriorRequest>,
 ) -> Result<Json<Warrior>, AppError> {
-    let existing = sqlx::query_as::<_, Warrior>(
-        "SELECT id, user_id, name, source, created_at, updated_at \
-         FROM warriors WHERE id = $1 AND user_id = $2",
-    )
-    .bind(id)
-    .bind(user.user_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Warrior not found".into()))?;
+    let existing = Warrior::find_owned(&state.db, id, user.user_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Warrior not found".into()))?;
 
     let name = match &body.name {
         Some(n) => {
@@ -178,11 +155,11 @@ pub async fn update(
         None => existing.source,
     };
 
-    let warrior = sqlx::query_as::<_, Warrior>(
+    let warrior = sqlx::query_as::<_, Warrior>(concat!(
         "UPDATE warriors SET name = $1, source = $2, updated_at = now() \
-         WHERE id = $3 AND user_id = $4 \
-         RETURNING id, user_id, name, source, created_at, updated_at",
-    )
+         WHERE id = $3 AND user_id = $4 RETURNING ",
+        warrior_columns!()
+    ))
     .bind(&name)
     .bind(&source)
     .bind(id)

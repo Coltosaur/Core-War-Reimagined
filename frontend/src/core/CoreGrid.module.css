@@ -1,17 +1,16 @@
 /*
  * The core-memory grid container, shared by the Battlefield and Match
- * pages. The PixiJS canvas renders at its native size (GRID_COLS x
- * GRID_ROWS cells at CELL_SCALE px) and CSS scales it to fit: full width
- * up to native size, aspect ratio locked, nearest-neighbor so cells stay
- * crisp squares instead of blurring into each other.
- *
- * 700px = GRID_COLS (100) * CELL_SCALE (7). 5 / 4 = GRID_COLS / GRID_ROWS.
+ * pages. The PixiJS canvas renders at roughly 700px wide (see
+ * core/gridGeometry.ts) and CSS scales it to fit: full width up to 700px,
+ * aspect ratio locked to the core's cols / rows (set per core size through
+ * --grid-aspect by gridStyle()), nearest-neighbor so cells stay crisp
+ * squares instead of blurring into each other.
  */
 .grid {
   position: relative;
   width: 100%;
   max-width: 700px;
-  aspect-ratio: 5 / 4;
+  aspect-ratio: var(--grid-aspect, 5 / 4);
   line-height: 0;
   border: 1px solid var(--border);
   background: var(--surface-inset);

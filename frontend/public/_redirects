@@ -14,7 +14,10 @@
 # Every <Route path> in src/main.tsx must have a rule here, or production
 # serves that page as a 404. src/routes.test.ts enforces this.
 /battle               /             200
+/benchmark            /             200
 /builder              /             200
+/evolve               /             200
+/generate             /             200
 /learn                /             200
 /leaderboard          /             200
 /profile              /             200

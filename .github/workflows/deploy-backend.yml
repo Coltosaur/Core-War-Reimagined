@@ -18,6 +18,8 @@ on:
       - 'docker-compose.prod.yml'
       - 'deploy/compose.sh'
       - 'deploy/remote-deploy.sh'
+      - 'deploy/backup.sh'
+      - 'deploy/restore-check.sh'
       - '.github/workflows/deploy-backend.yml'
   pull_request:
     branches: [master]
@@ -28,6 +30,8 @@ on:
       - 'docker-compose.prod.yml'
       - 'deploy/compose.sh'
       - 'deploy/remote-deploy.sh'
+      - 'deploy/backup.sh'
+      - 'deploy/restore-check.sh'
       - '.github/workflows/deploy-backend.yml'
   workflow_dispatch:
 
@@ -164,7 +168,7 @@ jobs:
         run: |
           dest="${{ secrets.DROPLET_USER }}@${{ secrets.DROPLET_HOST }}:~/corewar"
           rsync -azh docker-compose.prod.yml Caddyfile deploy/compose.sh "$dest/.incoming/"
-          rsync -azh deploy/remote-deploy.sh "$dest/"
+          rsync -azh deploy/remote-deploy.sh deploy/backup.sh deploy/restore-check.sh "$dest/"
 
       - name: Pull image + migrate + restart stack + verify health (rolls back on failure)
         env:

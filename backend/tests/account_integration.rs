@@ -138,3 +138,21 @@ async fn account_normalizes_email_to_lowercase(pool: PgPool) {
     assert_eq!(resp.status, StatusCode::OK);
     assert_eq!(resp.json["email"], "acct+mixed@example.com");
 }
+
+#[sqlx::test]
+async fn account_reports_ai_enabled_off_by_default_and_on_when_set(pool: PgPool) {
+    let router = app(pool.clone());
+    let cookies = register_user(&router, "acctai", "ai@example.com").await;
+    let cookie = format!("access_token={}", cookies["access_token"]);
+
+    let resp = send(router.clone(), get_with_cookies("/api/account", &cookie)).await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(resp.json["ai_enabled"], false);
+
+    sqlx::query("UPDATE users SET ai_enabled = TRUE WHERE username = 'acctai'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let resp = send(router, get_with_cookies("/api/account", &cookie)).await;
+    assert_eq!(resp.json["ai_enabled"], true);
+}

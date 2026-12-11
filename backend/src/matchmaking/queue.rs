@@ -36,13 +36,13 @@ redis.call('SADD', users_key, user_id)
 redis.call('RPUSH', queue_key, entry_json)
 
 if redis.call('LLEN', queue_key) >= 2 then
-    local red = redis.call('LPOP', queue_key)
-    local blue = redis.call('LPOP', queue_key)
-    local red_data = cjson.decode(red)
-    local blue_data = cjson.decode(blue)
-    redis.call('SREM', users_key, red_data.user_id)
-    redis.call('SREM', users_key, blue_data.user_id)
-    return {red, blue}
+    local first = redis.call('LPOP', queue_key)
+    local second = redis.call('LPOP', queue_key)
+    local first_data = cjson.decode(first)
+    local second_data = cjson.decode(second)
+    redis.call('SREM', users_key, first_data.user_id)
+    redis.call('SREM', users_key, second_data.user_id)
+    return {first, second}
 end
 
 return 1
@@ -100,7 +100,8 @@ pub enum JoinOutcome {
     /// The player was already queued; their entry now points at the new
     /// socket. `previous` is the entry it replaced.
     Replaced { previous: QueueEntry },
-    /// Paired: (red, blue), both already removed from the queue.
+    /// Paired: (seat 0, seat 1) in queue order, both already removed from
+    /// the queue.
     Matched(QueueEntry, QueueEntry),
 }
 
@@ -143,9 +144,9 @@ impl RedisQueue {
 
         match result {
             redis::Value::Array(ref arr) if arr.len() == 2 => {
-                let red = decode_entry(&arr[0])?;
-                let blue = decode_entry(&arr[1])?;
-                Ok(JoinOutcome::Matched(red, blue))
+                let first = decode_entry(&arr[0])?;
+                let second = decode_entry(&arr[1])?;
+                Ok(JoinOutcome::Matched(first, second))
             }
             redis::Value::BulkString(_) => Ok(JoinOutcome::Replaced {
                 previous: decode_entry(&result)?,
@@ -167,13 +168,13 @@ impl RedisQueue {
         let mut outcome = self.join(entry).await?;
         // Each pass discards at least one dead entry, so this terminates.
         loop {
-            let JoinOutcome::Matched(red, blue) = outcome else {
+            let JoinOutcome::Matched(first, second) = outcome else {
                 return Ok(outcome);
             };
-            let survivor = match (is_live(&red), is_live(&blue)) {
-                (true, true) => return Ok(JoinOutcome::Matched(red, blue)),
-                (true, false) => Some(red),
-                (false, true) => Some(blue),
+            let survivor = match (is_live(&first), is_live(&second)) {
+                (true, true) => return Ok(JoinOutcome::Matched(first, second)),
+                (true, false) => Some(first),
+                (false, true) => Some(second),
                 (false, false) => None,
             };
             let Some(survivor) = survivor else {

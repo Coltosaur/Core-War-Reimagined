@@ -1,29 +1,54 @@
 use crate::auth::middleware::AuthUser;
 use crate::errors::AppError;
+use crate::matches::battle::{new_seed, run_battle, Ruleset};
+use crate::matches::store::{self, NewMatch, NewParticipant, Replay, ReplayError};
+use crate::matchmaking::live::LiveMatch;
 use crate::models::match_record::MatchRecord;
 use crate::models::warrior::Warrior;
+use crate::pagination::PageQuery;
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
-use core_war_engine::{parse_warrior, MatchResult, MatchState};
+use chrono::Utc;
+use core_war_engine::Preset;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const CORE_SIZE: usize = 8000;
-const MAX_STEPS: u64 = 80_000;
+/// Seats an ad-hoc match may have. Two until melee battles exist; the
+/// request shape (`warrior_ids`) already allows more.
+const MAX_SEATS: usize = 2;
 
 #[derive(Deserialize)]
 pub struct SubmitMatchRequest {
-    pub red_warrior_id: Uuid,
-    pub blue_warrior_id: Uuid,
+    /// One warrior per seat, in seat order.
+    pub warrior_ids: Vec<Uuid>,
+    /// Engine preset id (`nano` / `tiny` / `standard` / `big`). Presets
+    /// only, never free-form sizes, so the server's cost per battle is
+    /// bounded (#198). Defaults to `standard`.
+    pub ruleset: Option<String>,
+    /// `"fixed"` (default) or `"random"` (the server picks the seed).
+    pub placement: Option<String>,
 }
 
-#[derive(Deserialize)]
-pub struct ListQuery {
-    pub page: Option<i64>,
-    pub per_page: Option<i64>,
+/// Resolve the request's ruleset, failing closed on anything unknown.
+fn requested_ruleset(body: &SubmitMatchRequest) -> Result<Ruleset, AppError> {
+    let preset = match body.ruleset.as_deref() {
+        None => Preset::Standard,
+        Some(id) => Preset::from_id(id)
+            .ok_or_else(|| AppError::BadRequest(format!("Unknown ruleset: {id}")))?,
+    };
+    let seed = match body.placement.as_deref() {
+        None | Some("fixed") => None,
+        Some("random") => Some(new_seed()),
+        Some(other) => {
+            return Err(AppError::BadRequest(format!(
+                "Unknown placement: {other} (expected \"fixed\" or \"random\")"
+            )))
+        }
+    };
+    Ok(Ruleset { preset, seed })
 }
 
 #[derive(Serialize)]
@@ -34,97 +59,84 @@ pub struct MatchListResponse {
     pub per_page: i64,
 }
 
-const MAX_PAGE_SIZE: i64 = 100;
-const DEFAULT_PAGE_SIZE: i64 = 50;
-
-fn run_battle(red_source: &str, blue_source: &str) -> Result<(String, i32), AppError> {
-    let red = parse_warrior(red_source)
-        .map_err(|e| AppError::BadRequest(format!("Red warrior parse error: {e}")))?;
-    let blue = parse_warrior(blue_source)
-        .map_err(|e| AppError::BadRequest(format!("Blue warrior parse error: {e}")))?;
-
-    let mut m = MatchState::new(CORE_SIZE, MAX_STEPS);
-    m.load_warrior(0, &red, 0)
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    m.load_warrior(1, &blue, CORE_SIZE / 2)
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-
-    // Issue #87: engine's step() keeps running the survivor after a Victory,
-    // so this loop would otherwise always pin steps_taken at MAX_STEPS.
-    while m.step() {
-        if !matches!(m.result(), MatchResult::Ongoing) {
-            break;
-        }
-    }
-
-    let result_str = match m.result() {
-        MatchResult::Victory { winner_id: 0 } => "red_win",
-        MatchResult::Victory { .. } => "blue_win",
-        MatchResult::Tie => "tie",
-        MatchResult::AllDead => "all_dead",
-        MatchResult::Ongoing => unreachable!(),
-    };
-
-    Ok((result_str.to_string(), m.steps() as i32))
-}
-
 pub async fn submit(
     State(state): State<AppState>,
     user: AuthUser,
     Json(body): Json<SubmitMatchRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    let red_warrior = sqlx::query_as::<_, Warrior>(
-        "SELECT id, user_id, name, source, created_at, updated_at \
-         FROM warriors WHERE id = $1",
-    )
-    .bind(body.red_warrior_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Red warrior not found".into()))?;
+    if body.warrior_ids.len() != MAX_SEATS {
+        return Err(AppError::BadRequest(format!(
+            "warrior_ids must list exactly {MAX_SEATS} warriors"
+        )));
+    }
+    let ruleset = requested_ruleset(&body)?;
 
-    let blue_warrior = sqlx::query_as::<_, Warrior>(
-        "SELECT id, user_id, name, source, created_at, updated_at \
-         FROM warriors WHERE id = $1",
-    )
-    .bind(body.blue_warrior_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Blue warrior not found".into()))?;
+    let mut warriors = Vec::with_capacity(body.warrior_ids.len());
+    for (seat, id) in body.warrior_ids.iter().enumerate() {
+        let warrior = Warrior::find(&state.db, *id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("Warrior {} not found", seat + 1)))?;
+        warriors.push(warrior);
+    }
 
-    if red_warrior.user_id != user.user_id && blue_warrior.user_id != user.user_id {
+    if !warriors.iter().any(|w| w.user_id == user.user_id) {
         return Err(AppError::Forbidden(
             "You must own at least one of the warriors".into(),
         ));
     }
 
-    let (result, steps_taken) = {
-        let red_src = red_warrior.source.clone();
-        let blue_src = blue_warrior.source.clone();
-        tokio::task::spawn_blocking(move || run_battle(&red_src, &blue_src))
-            .await
-            .map_err(|e| AppError::Internal(format!("Battle task failed: {e}")))?
-    }?;
+    let battle = {
+        let sources: Vec<String> = warriors.iter().map(|w| w.source.clone()).collect();
+        let config = ruleset.config();
+        tokio::task::spawn_blocking(move || {
+            let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
+            run_battle(&refs, &config)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("Battle task failed: {e}")))?
+    }
+    .map_err(|e| {
+        if e.is_player_error() {
+            AppError::BadRequest(e.to_string())
+        } else {
+            AppError::Internal(e.to_string())
+        }
+    })?;
 
     // Ad-hoc matches don't touch Elo, so they're unrated and stay out of
     // profile W/L/T. Self-matches are only possible here (#145).
-    let record = sqlx::query_as::<_, MatchRecord>(
-        "INSERT INTO matches \
-           (red_warrior_id, blue_warrior_id, red_user_id, blue_user_id, \
-            core_size, max_steps, result, steps_taken, rated) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE) \
-         RETURNING *",
-    )
-    .bind(red_warrior.id)
-    .bind(blue_warrior.id)
-    .bind(red_warrior.user_id)
-    .bind(blue_warrior.user_id)
-    .bind(CORE_SIZE as i32)
-    .bind(MAX_STEPS as i32)
-    .bind(&result)
-    .bind(steps_taken)
-    .fetch_one(&state.db)
-    .await?;
+    let participants: Vec<NewParticipant> = warriors
+        .iter()
+        .enumerate()
+        .map(|(seat, w)| NewParticipant {
+            seat,
+            user_id: w.user_id,
+            warrior_id: w.id,
+            start_position: battle.positions[seat],
+            warrior_source: w.source.clone(),
+            rating_before: None,
+            rating_after: None,
+        })
+        .collect();
 
+    let mut tx = state.db.begin().await?;
+    let id = store::insert_match(
+        &mut tx,
+        &NewMatch {
+            id: None,
+            ruleset,
+            outcome: battle.outcome,
+            steps_taken: battle.steps_taken,
+            rated: false,
+            participants: &participants,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+
+    let record = store::fetch_for_participant(&state.db, id, user.user_id)
+        .await?
+        .ok_or_else(|| AppError::Internal("inserted match not found".into()))?;
     Ok((StatusCode::CREATED, Json(record)))
 }
 
@@ -136,15 +148,9 @@ pub async fn get(
     // Same participant-only scope as `list`. A match the caller didn't play in
     // gets the same 404 as one that doesn't exist, so this isn't an existence
     // oracle.
-    let record = sqlx::query_as::<_, MatchRecord>(
-        "SELECT * FROM matches \
-         WHERE id = $1 AND (red_user_id = $2 OR blue_user_id = $2)",
-    )
-    .bind(id)
-    .bind(user.user_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Match not found".into()))?;
+    let record = store::fetch_for_participant(&state.db, id, user.user_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Match not found".into()))?;
 
     Ok(Json(record))
 }
@@ -152,33 +158,13 @@ pub async fn get(
 pub async fn list(
     State(state): State<AppState>,
     user: AuthUser,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<PageQuery>,
 ) -> Result<Json<MatchListResponse>, AppError> {
-    let page = query.page.unwrap_or(1).max(1);
-    let per_page = query
-        .per_page
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let offset = (page - 1) * per_page;
+    let p = query.resolve();
+    let (page, per_page, offset) = (p.page, p.per_page, p.offset());
 
-    let total = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM matches WHERE red_user_id = $1 OR blue_user_id = $1",
-    )
-    .bind(user.user_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    let matches = sqlx::query_as::<_, MatchRecord>(
-        "SELECT * FROM matches \
-         WHERE red_user_id = $1 OR blue_user_id = $1 \
-         ORDER BY created_at DESC \
-         LIMIT $2 OFFSET $3",
-    )
-    .bind(user.user_id)
-    .bind(per_page)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
+    let (matches, total) =
+        store::list_for_participant(&state.db, user.user_id, per_page, offset).await?;
 
     Ok(Json(MatchListResponse {
         matches,
@@ -188,39 +174,38 @@ pub async fn list(
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn run_battle_imp_vs_imp_ties() {
-        let imp = "MOV.I $0, $1";
-        let (result, steps) = run_battle(imp, imp).unwrap();
-        assert_eq!(result, "tie");
-        assert_eq!(steps, MAX_STEPS as i32);
+/// The replay of a match (#176): the exact sources, start positions and
+/// ruleset, in the `match:start` shape. Participants can always watch;
+/// anyone logged in can watch a rated match (#51), and while it is still
+/// playing the response carries the live clock. Matches from before replay snapshots existed answer 404 with
+/// a distinct message, since their exact source was never recorded.
+pub async fn replay(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Replay>, AppError> {
+    match store::fetch_replay(&state.db, id, user.user_id).await {
+        Ok(mut replay) => {
+            replay.live_playback_start_time_ms =
+                state.live.clock(id, Utc::now().timestamp_millis());
+            Ok(Json(replay))
+        }
+        Err(ReplayError::NotFound) => Err(AppError::NotFound("Match not found".into())),
+        Err(ReplayError::NotRecorded) => Err(AppError::NotFound(
+            "No replay was recorded for this match".into(),
+        )),
+        Err(ReplayError::Db(e)) => Err(e.into()),
     }
+}
 
-    #[test]
-    fn run_battle_decisive_match_stops_short_of_max_steps() {
-        // Issue #87: without the non-Ongoing short-circuit this test would
-        // silently pass at steps == MAX_STEPS because the engine keeps
-        // stepping the survivor. Use Dwarf-vs-mice-lite (rather than
-        // Dwarf-vs-Imp, which is deceptively a tie at 8000/80k) so the
-        // decision reliably lands well before MAX_STEPS and any regression
-        // that lets the loop continue past Victory fails loudly here.
-        let dwarf = ";name Dwarf\n  ORG start\nstart ADD.AB #4, bomb\n  MOV.I bomb, @bomb\n  JMP start\nbomb DAT.F #0, #0";
-        let mice_lite = ";name Mice-Lite\n        ORG    loop\ncounter DAT.F  #0, #3\ndest    DAT.F  #0, #8\nimp     MOV.I  $0, $1\nloop    MOV.I  imp, <dest\n        DJN.B  loop, counter\nlanding DAT.F  #0, #0\n        END";
-        let (result, steps) = run_battle(dwarf, mice_lite).unwrap();
-        assert_eq!(result, "red_win");
-        assert!(
-            steps < 50,
-            "mice-lite self-terminates quickly; got {steps} steps"
-        );
-    }
+#[derive(Serialize)]
+pub struct LiveList {
+    matches: Vec<LiveMatch>,
+}
 
-    #[test]
-    fn run_battle_invalid_source() {
-        let result = run_battle("INVALID NONSENSE", "MOV.I $0, $1");
-        assert!(result.is_err());
-    }
+/// Rated matches whose playback is running now, newest first (#51).
+pub async fn live(State(state): State<AppState>, _user: AuthUser) -> Json<LiveList> {
+    Json(LiveList {
+        matches: state.live.list(Utc::now().timestamp_millis()),
+    })
 }

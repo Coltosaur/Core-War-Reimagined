@@ -39,6 +39,24 @@ pub struct ParsedWarrior {
 }
 
 impl ParsedWarrior {
+    /// A warrior built from instructions rather than parsed (evolution,
+    /// #200). `None` if there are no instructions or `start_offset` isn't
+    /// one of them.
+    pub fn new(instructions: Vec<Instruction>, start_offset: usize) -> Option<Self> {
+        (start_offset < instructions.len()).then_some(Self {
+            instructions,
+            start_offset,
+            name: None,
+            author: None,
+        })
+    }
+
+    /// The same warrior with a `;name`.
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     pub fn instructions(&self) -> &[Instruction] {
         &self.instructions
     }

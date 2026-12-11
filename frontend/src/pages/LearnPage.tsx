@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import styles from './LearnPage.module.css';
+import { STANDARD_CORE_SIZE } from '../core/gridGeometry';
 
 export default function LearnPage() {
   return (
@@ -14,9 +15,9 @@ export default function LearnPage() {
       <h2 className={styles.section}>1. The machine: MARS</h2>
       <p>
         MARS — the <strong>Memory Array Redcode Simulator</strong> — is a virtual computer with a{' '}
-        <em>circular</em> memory of {8000} cells. Every cell is the same size and holds one Redcode
-        instruction. Address 0 and address 7999 are adjacent; when you walk off the end, you wrap
-        back around.
+        <em>circular</em> memory of {STANDARD_CORE_SIZE.toLocaleString()} cells. Every cell is the
+        same size and holds one Redcode instruction. Address 0 and address 7999 are adjacent; when
+        you walk off the end, you wrap back around.
       </p>
       <p>
         A <strong>warrior</strong> is a Redcode program. Two warriors are loaded into different
@@ -245,8 +246,12 @@ bomb    DAT.F  #0, #0`}</pre>
         </li>
       </ol>
       <p>
-        Because 4 is coprime with 8000, the Dwarf eventually bombs every single cell. Any enemy
-        process that steps on one of those DATs dies. Simple, slow, effective.
+        Because {STANDARD_CORE_SIZE.toLocaleString()} is a multiple of 4, the bombs land on every
+        fourth cell all the way round the core and line up exactly when they wrap, so they never hit
+        the Dwarf&apos;s three-instruction loop (once per lap a bomb lands on <code>bomb</code>{' '}
+        itself, which only copies the DAT onto itself). Any enemy four or more instructions long has
+        a cell under a bomb, and any process that steps on one of those DATs dies. Simple, slow,
+        effective.
       </p>
 
       <h2 className={styles.section}>7. Three classic strategies</h2>

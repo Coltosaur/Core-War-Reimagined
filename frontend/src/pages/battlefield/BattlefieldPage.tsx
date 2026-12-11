@@ -2,9 +2,11 @@ import { useBattle } from './useBattle';
 import WarriorSelector from './WarriorSelector';
 import BattleControls from './BattleControls';
 import BattleStatus from './BattleStatus';
+import RulesetControls from './RulesetControls';
 import InspectorPanel from './InspectorPanel';
 import alertStyles from '../../components/alert.module.css';
 import gridStyles from '../../core/CoreGrid.module.css';
+import { gridStyle } from '../../core/gridGeometry';
 import styles from './BattlefieldPage.module.css';
 
 export default function BattlefieldPage() {
@@ -17,8 +19,7 @@ export default function BattlefieldPage() {
     stepsPerFrame,
     setStepsPerFrame,
     spfRef,
-    redId,
-    blueId,
+    warriorIds,
     warriors,
     processes,
     cellInfo,
@@ -26,6 +27,11 @@ export default function BattlefieldPage() {
     presets,
     userWarriors,
     gridRef,
+    geometry,
+    rules,
+    setRules,
+    reroll,
+    maxSteps,
     tooltipRef,
     play,
     pause,
@@ -46,12 +52,13 @@ export default function BattlefieldPage() {
         <h1 className={styles.title}>Battlefield</h1>
 
         <WarriorSelector
-          redId={redId}
-          blueId={blueId}
+          warriorIds={warriorIds}
           presets={presets}
           userWarriors={userWarriors}
           onPickChange={handlePickChange}
         />
+
+        <RulesetControls rules={rules} onChange={setRules} onReroll={reroll} disabled={!ready} />
 
         {parseError && (
           <div role="alert" className={alertStyles.error}>
@@ -63,6 +70,7 @@ export default function BattlefieldPage() {
           <div
             ref={gridRef}
             className={gridStyles.grid}
+            style={gridStyle(geometry)}
             onMouseMove={handleGridMouseMove}
             onMouseLeave={handleGridMouseLeave}
             onClick={handleGridClick}
@@ -87,6 +95,7 @@ export default function BattlefieldPage() {
         <BattleStatus
           ready={ready}
           stepCount={stepCount}
+          maxSteps={maxSteps}
           warriors={warriors}
           resultCode={resultCode}
           resultWinner={resultWinner}

@@ -1,0 +1,18 @@
+[package]
+name = "core-war-mcp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "MCP server: write, battle and benchmark Core War warriors from Claude (#202)"
+
+[dependencies]
+core-war-engine = { path = "../engine" }
+# chrono left out (not needed; see RUSTSEC-2026-0543 in rmcp's README).
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
+
+[dev-dependencies]
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "client", "transport-child-process"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process"] }

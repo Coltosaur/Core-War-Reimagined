@@ -182,6 +182,10 @@ cd backend && cargo build --release
 # Binary at backend/target/release/core-war-backend
 ```
 
+## Rated matches
+
+Rated matches use the Standard ruleset with a random, seeded placement (#198): each match draws a placement seed, so warriors start at varying distances and the seed is stored for replays. Ratings earned before #198 came from fixed placement (warriors always at 0 and core/2), so older Elo history is not strictly comparable with newer results.
+
 ## Deployment
 
 The backend ships as a Docker image and runs on a DigitalOcean droplet behind Caddy. The frontend is hosted on Cloudflare Pages. Two runbooks cover the two halves:

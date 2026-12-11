@@ -208,6 +208,25 @@ jobs:
       - name: Build
         run: npm run build
 
+  # Not a required check (yet): add its name to the `require_PR` ruleset to
+  # make it one.
+  deploy-scripts:
+    name: Deploy scripts (shellcheck + rollback test)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # shellcheck ships on ubuntu-latest. Warning level: the info-level
+      # notes are intentional single-quoting (deferred expansion).
+      - name: Shellcheck
+        run: shellcheck -S warning deploy/*.sh deploy/test/*.sh
+
+      # The deploy's automatic rollback (#187), against stub docker/compose.
+      - name: Rollback test
+        run: bash deploy/test/remote-deploy.test.sh
+
   audit:
     name: Supply-chain audit (cargo + npm)
     runs-on: ubuntu-latest

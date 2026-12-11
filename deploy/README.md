@@ -433,14 +433,44 @@ GitHub Actions, see section 10):
 ```
 
 The script rsyncs (skipping `.env.production` and other excluded paths),
-then runs `./compose.sh up -d --build --force-recreate` over SSH so only
-changed layers rebuild. The image is tagged `manual-<sha>` (plus `-dirty`
+then, over SSH, builds the backend image (only changed layers rebuild),
+runs the migrations (`core-war-migrate`, see 9b) and restarts with
+`./compose.sh up -d --force-recreate`. The image is tagged `manual-<sha>` (plus `-dirty`
 for uncommitted changes) and recorded in `.backend-image-tag`, so
 `./compose.sh ps` shows it. The next CI deploy replaces it.
 
 ### 9a. Rollback to an earlier backend image
 
-Every push to master publishes an immutable `master-<sha>` tag alongside
+**Automatic rollback (#187).** A CI deploy whose backend doesn't come up
+healthy (crash at startup, bad config, network aliases that can't be
+repaired, health check timing out after 60s) rolls back to the **last tag
+that deployed healthy** (`~/corewar/.backend-image-tag.good`, written only
+after a passing health check, so a cancelled or timed-out deploy is never
+the target) **and the config it ran with**: the workflow syncs the compose
+file, Caddyfile and `compose.sh` into `~/corewar/.incoming/`, and the
+script keeps the replaced copies in `~/corewar/.previous/` and puts them
+back. It restarts on that tag and waits for it to be healthy. The job is
+still marked **failed**, and its log ends with one of:
+
+- `Rolled back: <prev> is running and healthy.` Production is fine on the
+  old image. Fix the new one and deploy again.
+- `... AND the rollback to <prev> failed. Production is down.` Neither image
+  is healthy. Follow the manual steps below, picking a tag known to work.
+- `no previous tag to roll back to` / `already the deployed tag`: first
+  deploy, or a redeploy of the same tag. Nothing older to go to: manual
+  steps below.
+
+A failed **migration** never gets this far: it stops the deploy before
+anything is restarted, with the old backend still serving (§9b), and puts
+the old config files back. `./deploy/deploy.sh` (manual deploy) doesn't
+touch `.backend-image-tag.good`, so after a manual deploy the rollback
+target is still the last CI deploy that passed its health check. The logic
+is `deploy/remote-deploy.sh`; `deploy/test/remote-deploy.test.sh` tests it
+(CI job "Deploy scripts"). Images from before #77 run migrations
+themselves and refuse a newer schema, so a rollback onto one of those
+after a migrating deploy fails loudly (the second case above).
+
+**Manual rollback.** Every push to master publishes an immutable `master-<sha>` tag alongside
 `:latest` (see the `Compute image tags` step in
 `.github/workflows/deploy-backend.yml`). `compose.sh` runs whatever tag
 `.backend-image-tag` names, so pinning to an older SHA is one file
@@ -452,10 +482,15 @@ write — no code change, no CI run.
    `.github/workflows/prune-ghcr.yml` (currently: last 20 versions,
    ~2 months at present cadence).
 
-   **Don't roll back past a migration.** The backend refuses to start if
-   the database has a migration it doesn't know (sqlx
-   `Migrate(VersionMissing(...))`), so the target must be at least as new
-   as the newest file in `backend/migrations/` that has been deployed.
+   **Rolling back past a migration.** Since #77 the backend only checks
+   that every migration *it* knows is applied; a newer schema is allowed.
+   So an older image starts fine against a schema migrated past it, and
+   works correctly as long as those newer migrations were additive (new
+   tables, nullable or defaulted columns). A migration that drops or
+   renames something the old image uses breaks it. Keep migrations
+   additive (see "Writing migrations" below) and rollback stays one file
+   write. Never "roll back" the schema itself by deleting rows from
+   `_sqlx_migrations`.
 
 2. SSH into the droplet and pin the tag:
 
@@ -685,6 +720,63 @@ If `npm audit` flags a new high/critical advisory:
    (`npm run lint && npm run format:check && npm run test && npm run
    build`) and a browser smoke test on the dev server before committing.
 
+### 9b. Schema migrations
+
+Migrations are an explicit deploy step (#77), not something the server
+does at startup. The image ships two binaries: `core-war-backend` (the
+server) and `core-war-migrate` (applies the migrations embedded in that
+same build). Each deploy runs, in order:
+
+1. `./compose.sh pull backend`
+2. `./compose.sh up -d --wait postgres` (and recreate it if its network
+   alias is missing, the #178 failure mode)
+3. `./compose.sh run --rm --no-deps -T backend core-war-migrate </dev/null`
+4. Record the tag in `.backend-image-tag`
+5. `./compose.sh up -d --remove-orphans` (the new server)
+
+If step 3 fails, the deploy stops there, the workflow fails at
+**Running migrations**, and the previous backend keeps serving.
+`.backend-image-tag` still names the previous image, so a manual
+`./compose.sh up` won't start an image the schema can't serve.
+
+Scripted runs need the `</dev/null`: the deploy script arrives on bash's
+stdin, and `compose run` reads stdin by default, so without it the
+migrator swallows the rest of the script and the deploy ends "green"
+without starting the new backend. From an interactive shell it doesn't
+matter.
+
+`core-war-migrate` tolerates a schema newer than itself (it applies what
+it lacks and ignores the rest), so it is safe to run after a 9a rollback. Each
+migration runs in a transaction, so a failed one leaves no partial
+schema behind.
+
+At startup the server checks the schema and **refuses to start** if a
+migration it embeds is missing, was edited after being applied, or
+failed partway (`database schema is behind this binary: ...` in
+`./compose.sh logs backend`). It never migrates by itself.
+
+To run migrations by hand (e.g. after pinning a tag in 9a):
+
+```bash
+cd ~/corewar
+./compose.sh run --rm --no-deps backend core-war-migrate
+# prints "applied N migration(s): [...]" or "schema up to date (N migrations)"
+```
+
+#### Writing migrations
+
+Because the old backend keeps running while the new schema is applied,
+and may be rolled back to (9a), every migration must work with **both**
+the backend before it and the one after it:
+
+- **Expand, then contract.** Add new tables/columns (nullable or with a
+  default) in one release; switch code over; drop the old ones in a
+  *later* release, once nothing deployed reads them.
+- No renames in place: add the new column, backfill, move code, drop the
+  old one later.
+- Never edit an applied migration: the startup check refuses edited
+  migrations. Write a new one.
+
 ## What's NOT here (yet)
 
 - **Database backups.** Volumes survive `down`, but the droplet does not.
@@ -692,11 +784,6 @@ If `npm audit` flags a new high/critical advisory:
   Backblaze-B2 cron job. Tracked in #75.
 - **Redis check in `/health/deep`.** Currently only Postgres is probed;
   adding Redis means restructuring `AppState`. Tracked in #76.
-- **Migrations as an explicit deploy step.** The backend currently runs
-  `sqlx::migrate!()` at startup; migration failures surface as backend
-  startup errors in `docker compose logs backend` and the CI deploy job's
-  60s health-check loop catches them. Splitting into a separate
-  pre-startup step is a nice-to-have, not a blocker. Tracked in #77.
 - **Zero-downtime deploys** (blue/green or rolling). Current `docker
   compose up -d` produces a ~5–15s window where `/health` returns
   connection refused. Fine at single-digit users; revisit if the user

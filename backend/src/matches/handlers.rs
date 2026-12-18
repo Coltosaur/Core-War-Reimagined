@@ -71,18 +71,18 @@ pub async fn submit(
     }
     let ruleset = requested_ruleset(&body)?;
 
+    // Every seat must be the caller's own warrior. The match stores each
+    // warrior's source and the replay returns it to participants, so
+    // accepting someone else's warrior here would let anyone holding its id
+    // (match records expose it) read its *current* code at will, which
+    // `GET /api/warriors/:id` refuses. Missing and not-yours are the same
+    // 404 so the endpoint can't probe which ids exist.
     let mut warriors = Vec::with_capacity(body.warrior_ids.len());
     for (seat, id) in body.warrior_ids.iter().enumerate() {
-        let warrior = Warrior::find(&state.db, *id)
+        let warrior = Warrior::find_owned(&state.db, *id, user.user_id)
             .await?
             .ok_or_else(|| AppError::NotFound(format!("Warrior {} not found", seat + 1)))?;
         warriors.push(warrior);
-    }
-
-    if !warriors.iter().any(|w| w.user_id == user.user_id) {
-        return Err(AppError::Forbidden(
-            "You must own at least one of the warriors".into(),
-        ));
     }
 
     let battle = {

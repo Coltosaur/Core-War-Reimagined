@@ -79,7 +79,11 @@ services:
       - app
 
   redis:
-    image: redis:7-alpine
+    # Pinned by digest (#247, Redis supply-chain incident, Dec 2026): the
+    # exact image prod has run since May (7.4.9, built 2026-05-07). A tag
+    # alone can be repointed upstream; a digest can't. Keep this, the dev
+    # compose file and ci.yml on the same digest, and upgrade deliberately.
+    image: redis:7.4.9-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
     restart: unless-stopped
     volumes:
       - redis_data:/data

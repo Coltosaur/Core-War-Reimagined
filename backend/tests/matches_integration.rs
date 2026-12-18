@@ -188,9 +188,8 @@ async fn all_match_routes_require_auth(pool: PgPool) {
 async fn submit_runs_battle_and_returns_created_record(pool: PgPool) {
     let router = app(pool.clone());
     let (alice, cookies) = register(&router, "alice").await;
-    let (bob, _) = register(&router, "bob").await;
     let w0 = insert_warrior(&pool, alice, DWARF).await;
-    let w1 = insert_warrior(&pool, bob, MICE_LITE).await;
+    let w1 = insert_warrior(&pool, alice, MICE_LITE).await;
 
     let (status, json) = send(
         router,
@@ -209,8 +208,8 @@ async fn submit_runs_battle_and_returns_created_record(pool: PgPool) {
     assert_eq!(seats[0]["username"], "alice");
     assert_eq!(seats[1]["seat"], 1);
     assert_eq!(seats[1]["warrior_id"], w1.to_string());
-    assert_eq!(seats[1]["user_id"], bob.to_string());
-    assert_eq!(seats[1]["username"], "bob");
+    assert_eq!(seats[1]["user_id"], alice.to_string());
+    assert_eq!(seats[1]["username"], "alice");
     // Unrated: no rating movement recorded.
     assert_eq!(seats[0]["rating_before"], Value::Null);
     assert_eq!(seats[1]["rating_after"], Value::Null);
@@ -231,25 +230,40 @@ async fn submit_runs_battle_and_returns_created_record(pool: PgPool) {
     assert_eq!(stored, 1);
 }
 
+/// Someone else's warrior is refused in either seat, even alongside your own,
+/// and looks exactly like a missing one. Otherwise a sandbox match against a
+/// warrior id seen in an old match record would hand its current source back
+/// through the replay endpoint.
 #[sqlx::test]
-async fn submit_allowed_when_caller_owns_only_seat_1(pool: PgPool) {
+async fn submit_with_someone_elses_warrior_is_404_in_either_seat(pool: PgPool) {
     let router = app(pool.clone());
     let (alice, _) = register(&router, "alice").await;
     let (bob, bob_cookies) = register(&router, "bob").await;
-    let w0 = insert_warrior(&pool, alice, DWARF).await;
-    let w1 = insert_warrior(&pool, bob, MICE_LITE).await;
+    let theirs = insert_warrior(&pool, alice, DWARF).await;
+    let mine = insert_warrior(&pool, bob, MICE_LITE).await;
 
-    let (status, json) = send(
-        router,
-        post_json_with_cookies("/api/matches", &submit_body(w0, w1), &bob_cookies),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(json["participants"][0]["user_id"], alice.to_string());
+    for (body, seat) in [
+        (submit_body(theirs, mine), 1),
+        (submit_body(mine, theirs), 2),
+    ] {
+        let (status, json) = send(
+            router.clone(),
+            post_json_with_cookies("/api/matches", &body, &bob_cookies),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json["error"], format!("Warrior {seat} not found"));
+    }
+
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM matches")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "a refused match must not be persisted");
 }
 
 #[sqlx::test]
-async fn submit_forbidden_when_caller_owns_neither(pool: PgPool) {
+async fn submit_with_nobody_of_yours_is_404(pool: PgPool) {
     let router = app(pool.clone());
     let (alice, _) = register(&router, "alice").await;
     let (bob, _) = register(&router, "bob").await;
@@ -262,8 +276,8 @@ async fn submit_forbidden_when_caller_owns_neither(pool: PgPool) {
         post_json_with_cookies("/api/matches", &submit_body(w0, w1), &carol_cookies),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(json["error"], "You must own at least one of the warriors");
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["error"], "Warrior 1 not found");
 }
 
 #[sqlx::test]
@@ -646,10 +660,9 @@ async fn submit_rejects_a_warrior_too_long_for_the_ruleset(pool: PgPool) {
 async fn replay_returns_the_snapshot_not_the_current_source(pool: PgPool) {
     let router = app(pool.clone());
     let (alice, alice_cookies) = register(&router, "alice").await;
-    let (bob, _) = register(&router, "bob").await;
     let (_, carol_cookies) = register(&router, "carol").await;
     let w0 = insert_warrior(&pool, alice, DWARF).await;
-    let w1 = insert_warrior(&pool, bob, MICE_LITE).await;
+    let w1 = insert_warrior(&pool, alice, MICE_LITE).await;
     let (_, created) = send(
         router.clone(),
         post_json_with_cookies(
@@ -677,7 +690,7 @@ async fn replay_returns_the_snapshot_not_the_current_source(pool: PgPool) {
     assert_eq!(replay["match_id"], id);
     assert_eq!(replay["players"][0]["warrior_source"], DWARF);
     assert_eq!(replay["players"][1]["warrior_source"], MICE_LITE);
-    assert_eq!(replay["players"][1]["username"], "bob");
+    assert_eq!(replay["players"][1]["username"], "alice");
     assert_eq!(
         replay["players"][1]["start"],
         created["participants"][1]["start_position"]
@@ -714,14 +727,17 @@ async fn replay_of_a_pre_snapshot_match_is_not_available(pool: PgPool) {
     assert_eq!(json["error"], "No replay was recorded for this match");
 }
 
-/// Plays an unrated alice-vs-bob match through the API, then marks it rated
-/// as matchmaking would have (standard, seeded). Returns its id.
+/// Records a rated alice-vs-bob match as matchmaking would have (standard,
+/// seeded) and returns its id. The sandbox endpoint only takes the caller's
+/// own warriors, so alice plays `w0` against her `w1`, then seat 1 is handed
+/// to bob's `bob_w1` before the match is marked rated (a rated match can't
+/// have one user in both seats, so the order matters).
 async fn rated_match(
     router: &Router,
     pool: &PgPool,
     alice_cookies: &str,
-    w0: Uuid,
-    w1: Uuid,
+    (w0, w1): (Uuid, Uuid),
+    (bob, bob_w1): (Uuid, Uuid),
 ) -> Uuid {
     let (_, created) = send(
         router.clone(),
@@ -733,6 +749,16 @@ async fn rated_match(
     )
     .await;
     let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query(
+        "UPDATE match_participants SET user_id = $2, warrior_id = $3 \
+         WHERE match_id = $1 AND seat = 1",
+    )
+    .bind(id)
+    .bind(bob)
+    .bind(bob_w1)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE matches SET rated = TRUE WHERE id = $1")
         .bind(id)
         .execute(pool)
@@ -750,8 +776,9 @@ async fn anyone_logged_in_can_watch_a_rated_match_with_its_live_clock(pool: PgPo
     let (bob, _) = register(&router, "bob").await;
     let (_, carol_cookies) = register(&router, "carol").await;
     let w0 = insert_warrior(&pool, alice, DWARF).await;
-    let w1 = insert_warrior(&pool, bob, MICE_LITE).await;
-    let id = rated_match(&router, &pool, &alice_cookies, w0, w1).await;
+    let w1 = insert_warrior(&pool, alice, MICE_LITE).await;
+    let bob_w1 = insert_warrior(&pool, bob, MICE_LITE).await;
+    let id = rated_match(&router, &pool, &alice_cookies, (w0, w1), (bob, bob_w1)).await;
 
     // Finished: a plain replay, no live clock.
     let url = format!("/api/matches/{id}/replay");
